@@ -1,4 +1,0 @@
-120 LET A = +12
-130 ON (A < 0) GOTO 140 : PRINT "Not taken" : GOTO 150
-140 PRINT "Taken"
-150 PRINT "Done."
