@@ -1,0 +1,15 @@
+*.o
+
+*.exe
+*.out
+
+*.old
+*.bak
+
+*.OBJ
+*.MAP
+*.TC
+
+*.BIN
+
+.vscode

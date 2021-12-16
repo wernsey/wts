@@ -1,0 +1,39 @@
+# Turbo C Makefile
+
+mdl=m
+tc_path=c:\tc
+
+# Remove this when ready:
+DEBUG=1
+
+cflags= -m$(mdl)
+lflags= $(tc_path)\lib\c0$(mdl) /d
+
+source = basic.c main.c
+objects = basic.obj main.obj
+
+!if $d(DEBUG)
+cflags= $(cflags) -N -y -v
+lflags= $(lflags) /s
+!else
+cflags= $(cflags) -DNDEBUG
+lflags= $(lflags) /x
+!endif
+
+basic.exe : $(objects)
+	tlink $(lflags) $(objects), $*, , $(tc_path)\lib\c$(mdl) 
+
+debug:
+	make -DDEBUG=1
+
+.c.obj:
+	tcc $(cflags) -c $<
+	
+basic.obj: basic.c basic.h
+main.obj: main.c basic.h
+
+clean:
+	-del *.obj
+	-del *.exe
+	-del *.map
+	-del *.bak

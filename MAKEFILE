@@ -1,0 +1,39 @@
+# Turbo C Makefile
+
+mdl=m
+tc_path=c:\tc
+
+# Remove this when ready:
+DEBUG=1
+
+cflags= -m$(mdl)
+lflags= $(tc_path)\lib\c0$(mdl) /d
+
+source = wts.c main.c getopt.c
+objects = wts.obj main.obj getopt.obj
+
+!if $d(DEBUG)
+cflags= $(cflags) -N -y -v
+lflags= $(lflags) /s
+!else
+cflags= $(cflags) -DNDEBUG
+lflags= $(lflags) /x
+!endif
+
+wts.exe : $(objects)
+	tlink $(lflags) $(objects), $*, , $(tc_path)\lib\c$(mdl) 
+
+debug:
+	make -DDEBUG=1
+
+.c.obj:
+	tcc $(cflags) -c $<
+	
+wts.obj: wts.c wts.h
+main.obj: main.c wts.h
+
+clean:
+	-del *.obj
+	-del *.exe
+	-del *.map
+	-del *.bak
