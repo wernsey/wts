@@ -1,4 +1,6 @@
 #include <stdio.h>
+#include <stdlib.h>
+#include <time.h>
 
 #include "getopt.h"
 
@@ -16,13 +18,13 @@ static void usage(const char *name, FILE *f) {
 	fprintf(f, "     What The Script!?\n\n");
 	fprintf(f, "Usage: %s [options] infile\n", name);
 	fprintf(f, "Where [options] can be:\n");
-	fprintf(f, " -b bfile : Read bytecode from `bfile` rather than compiling\n");
-	fprintf(f, " -c cfile : write compiled bytecode to `cfile`\n");
-	fprintf(f, " -D       : omit debug info from bytecode\n");
+	fprintf(f, " -b bfile : read Bytecode from `bfile` rather than compiling\n");
+	fprintf(f, " -c cfile : write Compiled bytecode to `cfile`\n");
+	fprintf(f, " -D       : omit Debug info from bytecode\n");
 	fprintf(f, " -i       : show Information about the bytecode\n");
 	fprintf(f, " -E       : don't Execute the bytecode\n");
-	fprintf(f, " -g sub   : GOSUB to subroutine `sub` and execute it\n");
-	fprintf(f, " -v       : show the contents of the variables after executing\n");
+	fprintf(f, " -g sub   : Gosub to subroutine `sub` and execute it\n");
+	fprintf(f, " -v       : show Variables contents after executing\n");
 	fprintf(f, " -V       : Verbose output\n");
 	fprintf(f, " -h       : displays this Help message\n");
 }
@@ -105,17 +107,18 @@ int main(int argc, char *argv[]) {
 		return 1;
 	}
 	
+	if(verbose) printf("===========\n");
 	if(execute) {
-		if(verbose) printf("===========\n");
 		if(!w_execute(&runtime)) {
 			w_error("%u: executing failed :(", w_current_line(&runtime));
 			return 1;
 		}
-		if(verbose) printf(" ~ fin ~\n");
 	}
 	
 	for(i = 0; i < ngosubs; i++) {
-		int res = w_gosub(&runtime, gosubs[i]);
+		int res;
+		if(verbose) printf("gosub %s:\n", gosubs[i]);
+		res = w_gosub(&runtime, gosubs[i]);
 		if(res < 0) {
 			w_error("no subroutine named `%s`", gosubs[i]);			
 		} else if(!res) {
@@ -123,6 +126,7 @@ int main(int argc, char *argv[]) {
 			return 1;
 		}
 	}
+	if(verbose) printf(" ~ fin ~\n");
 	
 	if(variables) {
 		/* gc_strings(&runtime); */

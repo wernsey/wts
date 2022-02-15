@@ -1,0 +1,22 @@
+print min(3, 6, 7, 4, 2, 8)
+print max(3, 6, 7, 4, 2, 8)
+
+print asc('A'), " ", chr(65)
+
+X = "Hello World"
+print len(X)
+print ucase(X)
+print lcase(X)
+
+print '"',left(X, 5), '"'
+print '"', right(X, 5), '"'
+print '"', mid(X, 4, 8), '"'
+
+print '"', trim("  to be trimmed\t  "), '"'
+
+print instr(X, "Wor"), ' ', instr(X, "War")
+
+print "fin"
+
+#print undefed('x')
+#printf 'x'

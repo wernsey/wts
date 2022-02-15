@@ -36,4 +36,3 @@ clean:
 	-del *.obj
 	-del *.exe
 	-del *.map
-	-del *.bak
