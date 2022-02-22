@@ -9,13 +9,13 @@
 static void usage(const char *name, FILE *f) {
 	/* Why, yes, I did have fun with figlets. */
 
-	fprintf(f, "  __        _______ ____  \n");
+	fprintf(f, "  __        ____________  \n");
 	fprintf(f, "  \\ \\      / /_   _/ ___| \n");
 	fprintf(f, "   \\ \\ /\\ / /  | | \\___ \\ \n");
 	fprintf(f, "    \\ V  V /   | |  ___) | \n");
 	fprintf(f, "     \\_/\\_/    |_| |____/ \n\n");
 	
-	fprintf(f, "     What The Script!?\n\n");
+	fprintf(f, "       What The Script!?\n\n");
 	fprintf(f, "Usage: %s [options] infile\n", name);
 	fprintf(f, "Where [options] can be:\n");
 	fprintf(f, " -b bfile : read Bytecode from `bfile` rather than compiling\n");
@@ -29,14 +29,15 @@ static void usage(const char *name, FILE *f) {
 	fprintf(f, " -h       : displays this Help message\n");
 }
 
+static struct W_bytecode bytecodes;
+static struct W_runtime runtime;
+
 int main(int argc, char *argv[]) {
 	FILE *file;
 		
 	int c, execute = 1, info = 0, variables = 0, verbose = 0;
 	char *bfile = NULL, *cfile = NULL;
 	
-	struct W_bytecode bytecodes;
-	struct W_runtime runtime;
 
 #define MAX_GOSUBS 8
 	const char *gosubs[MAX_GOSUBS];

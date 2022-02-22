@@ -25,6 +25,11 @@ identifiers during parsing */
 /* Version number written to the bytecode file */
 #define FILE_VERSION 1
 
+/* I like to have the parser object a local variable of the `compile_pass()` function
+to keep things nicely reentrant, but some compilers don't like allocating such large
+large objects on the stack, so define this to make it a static global variable. */
+#define GLOBAL_PARSER
+
 int w_debug_info = 1;
 
 typedef struct W_bytecode_header {
@@ -215,6 +220,7 @@ typedef struct W_variable_meta {
 
 typedef struct W_string_head {
 	unsigned char len;
+	unsigned char pad; /* padding byte */
 	w_ptr next;
 } W_string_head;
 
@@ -278,6 +284,7 @@ static void unget_char(Parser *parser) {
 
 static w_ptr const_alloc(Parser *parser, w_uint size) {
 	w_ptr ptr = parser->meta_size;
+	if(size & 0x01) size++;
 	if(ptr + size > MAX_CONST)
 		return w_error("out of const space");
 	parser->meta_size += size;
@@ -865,6 +872,7 @@ stmt_start:
 
 static w_ptr bc_c_alloc(W_bytecode *bc, w_ptr size) {
 	w_ptr ptr = bc->romsize;
+	if(size & 0x01) size++;
 	if(ptr + size > MAX_ROM)
 		return w_error("out of ROM space");
 	bc->romsize += size;
@@ -928,6 +936,10 @@ static void init_parser(Parser *parser, struct input_reader *reader) {
 	parser->nvars = 1; /* The var at index 0 is for the return value of functions */
 }
 
+#if defined(GLOBAL_PARSER)
+static Parser parser;
+#endif
+
 static int compile_pass(W_bytecode *bc, struct input_reader *reader) {
 	int sym;
 
@@ -935,7 +947,9 @@ static int compile_pass(W_bytecode *bc, struct input_reader *reader) {
 	W_bytecode_header *hdr;
 	W_meta_header *metahdr;
 
+#if !defined(GLOBAL_PARSER)
 	Parser parser;
+#endif
 	init_parser(&parser, reader);
 
 	sym = next_sym(&parser);
@@ -1010,7 +1024,7 @@ static w_ptr next_instruction(unsigned char *code, w_ptr addr) {
 		case I_GOTO    :
 		case I_GOSUB   :
 		case I_JMP	   :
-		case I_JZ     :
+		case I_JZ      :
 		case I_CALL	   :
 			return addr+3;
 		default: return addr+1;
@@ -1050,7 +1064,7 @@ static void dump_bytecode(const W_bytecode *bc, FILE *dest) {
 
 			case I_PUSHN  :
 			case I_PUSHN_B :
-				if(code[p] == I_PUSHS) {
+				if(code[p] == I_PUSHN) {
 					w_int nopr = *(w_ptr*)GET_OPERAND(code, p);
 					fprintf(dest, "%-8s %-4d\n", "PUSHN", nopr);
 				} else {
@@ -1097,8 +1111,8 @@ static void dump_bytecode(const W_bytecode *bc, FILE *dest) {
 					fputs("return value\n", dest);
 
 				break;
-			case I_POPV_B :
 			case I_POPV :
+			case I_POPV_B :
 				if(code[p] == I_POPV) {
 					popr = *(w_ptr*)GET_OPERAND(code, p);
 					fprintf(dest, "%-8s %-4d ; ", "POPV", popr);
@@ -1196,11 +1210,23 @@ void w_show_info(W_bytecode *bc, FILE *dest) {
 	const char *meta = REAL_ADDR(bc->rom, hdr->meta_offset);
 	W_meta_header *metahdr = REAL_ADDR(bc->rom, hdr->meta_offset);
 
-	fprintf(dest, "Code size ......: %u bytes\n", hdr->meta_offset - hdr->code_offset);
+	fprintf(dest, "Header Data ....:\n");
+
+	fprintf(dest, " * Code Offset .: %u\n", hdr->code_offset);
+	fprintf(dest, " * Code Size ...: %u bytes\n", hdr->code_size);
+	fprintf(dest, " * Meta Offset .: %u\n", hdr->meta_offset);
+	fprintf(dest, " * Meta Size ...: %u bytes\n", hdr->meta_size);
+
+	fprintf(dest, "Code space .....: %u bytes\n", hdr->meta_offset - hdr->code_offset);
 
 	dump_bytecode(bc, dest);
 
-	fprintf(dest, "Meta size ......: %u bytes\n", hdr->meta_size);
+	fprintf(dest, "Meta Data ......: %u bytes\n", hdr->meta_size);
+
+	fprintf(dest, " * Strings .....: %u\n", metahdr->strings);
+	fprintf(dest, " * Vars ........: %u (%u)\n", metahdr->vars, metahdr->nvars);
+	fprintf(dest, " * Labels ......: %u\n", metahdr->labels);
+	fprintf(dest, " * Lines .......: %u\n", metahdr->lines);
 
 	if(metahdr->strings) {
 		w_ptr slen = 0, n = 0;
@@ -1310,10 +1336,152 @@ error:
 	return rv;
 }
 
+/* For fixing endianess issues */
+static w_uint fix_uint(w_uint in) {
+	return ((in >> 8) & 0xFF) + ((in & 0xFF) << 8);
+}
+
+static void fix_bytecode(const W_bytecode *bc) {
+	w_ptr p = 0, popr, a;
+
+	const W_bytecode_header *hdr = REAL_ADDR(bc->rom, 0);
+	unsigned char *code = REAL_ADDR(bc->rom, hdr->code_offset);
+
+	while(p < hdr->code_size) {
+		printf("@ %04X  %02X", p, code[p]);
+		switch(code[p]) {
+			case I_PUSHN   :
+			case I_PUSHS   :
+			case I_PUSHV   :
+			case I_POPV    :
+			case I_GOTO    :
+			case I_GOSUB   :
+			case I_JMP	   :
+			case I_JZ      :
+			case I_CALL	   : {
+				w_uint *op = (w_uint *)&code[p + 1];
+				printf(" -> %04X\n", *op);
+			} break;
+			default: break;
+		}
+		printf("\n");
+		p = next_instruction(code, p);
+	}
+}
+
+static void fix_endianess(W_bytecode *bc) {
+	FILE *dest = stdout;
+	w_ptr a;
+	W_bytecode_header *hdr = REAL_ADDR(bc->rom, 0);
+	char *meta;
+	W_meta_header *metahdr;
+
+	hdr->code_offset = fix_uint(hdr->code_offset);
+	hdr->code_size = fix_uint(hdr->code_size);
+	hdr->meta_offset = fix_uint(hdr->meta_offset);
+	hdr->meta_size = fix_uint(hdr->meta_size);
+
+	fprintf(dest, "Sizeofs:\n");
+	fprintf(dest, " * W_variable_meta ..: %u\n", sizeof(struct W_variable_meta));
+	fprintf(dest, " * W_string_head ....: %u\n", sizeof(struct W_string_head));
+	fprintf(dest, " * W_label ..........: %u\n", sizeof(struct W_label));
+	fprintf(dest, " * W_line_number ....: %u\n", sizeof(struct W_line_number));
+
+	fprintf(dest, "hdr->code_offset @ %u\n", hdr->code_offset);
+	fprintf(dest, "hdr->code_size   = %u\n", hdr->code_size);
+	fprintf(dest, "hdr->meta_offset @ %u\n", hdr->meta_offset);
+	fprintf(dest, "hdr->meta_size   = %u\n", hdr->meta_size);
+
+	meta = REAL_ADDR(bc->rom, hdr->meta_offset);
+	metahdr = REAL_ADDR(bc->rom, hdr->meta_offset);
+
+	fprintf(dest, "Code size ......: %u bytes\n", hdr->meta_offset - hdr->code_offset);
+
+	metahdr->strings = fix_uint(metahdr->strings);
+	metahdr->vars = fix_uint(metahdr->vars);
+	metahdr->nvars = fix_uint(metahdr->nvars);
+	metahdr->labels = fix_uint(metahdr->labels);
+	metahdr->lines = fix_uint(metahdr->lines);
+
+	fprintf(dest, "Meta size ......: %u bytes\n", hdr->meta_size);
+
+	fprintf(dest, "Strings @ %u\n", metahdr->strings);
+	fprintf(dest, "Vars    @ %u (%u)\n", metahdr->vars, metahdr->nvars);
+	fprintf(dest, "Labels  @ %u\n", metahdr->labels);
+	fprintf(dest, "Lines   @ %u\n", metahdr->lines);
+
+	if(metahdr->strings) {
+		w_ptr slen = 0, n = 0;
+		fprintf(dest, "Strings ........:\n");
+		a = metahdr->strings;
+		while(a) {
+			W_string_head *head = REAL_ADDR(meta, a);
+			head->next = fix_uint(head->next);
+
+			fprintf(dest, "  %04X: %-3d %04X \"", a, head->len, head->next);
+			slen += head->len;
+			a += sizeof(struct W_string_head);
+			out_string(meta + a, dest);
+			fputs("\"\n", dest);
+
+			a = head->next;
+
+			n++;
+		}
+		fprintf(dest, "  * Total length ....: %u + %u + %u bytes \n", slen, n, n * (unsigned short)sizeof(struct W_string_head));
+	}
+
+	if(metahdr->vars) {
+		fprintf(dest, "Variables ......: %u\n", metahdr->nvars);
+		a = metahdr->vars;
+		while(a) {
+			char *vname;
+			W_variable_meta *var = REAL_ADDR(meta, a);
+			var->name = fix_uint(var->name);
+			var->index = fix_uint(var->index);
+			var->next = fix_uint(var->next);
+			vname = REAL_ADDR(meta, var->name + sizeof(struct W_string_head));
+			fprintf(dest, "  %04X: %-16s @ %d\n", a, vname, var->index);
+			a = var->next;
+		}
+	}
+
+	if(metahdr->labels) {
+		fprintf(dest, "Labels .........:\n");
+		a = metahdr->labels;
+		while(a) {
+			char *vname;
+			W_label *label = REAL_ADDR(meta, a);
+			label->name = fix_uint(label->name);
+			label->dest = fix_uint(label->dest);
+			label->next = fix_uint(label->next);
+			vname = REAL_ADDR(meta, label->name);
+			fprintf(dest, "  %04X: %-16s => %04X\n", a, vname + sizeof(struct W_string_head), label->dest);
+			a = label->next;
+		}
+	}
+
+	if(metahdr->lines) {
+		fprintf(dest, "Lines ..........:\n");
+		a = metahdr->lines;
+		while(a) {
+			W_line_number *line = REAL_ADDR(meta, a);
+			line->line = fix_uint(line->line);
+			line->dest = fix_uint(line->dest);
+			line->next = fix_uint(line->next);
+
+			fprintf(dest, "  %04X: Line %u at %04X\n", a, line->line, line->dest);
+			a = line->next;
+		}
+	}
+
+	fix_bytecode(bc);
+}
+
 int w_load_bytecode(W_bytecode *bc, const char *filename) {
 	io_header hdr;
 	FILE *f;
-	int rv = 0;
+	int rv = 0, swapped = 0;
 
 	init_bytecode(bc);
 
@@ -1333,9 +1501,20 @@ int w_load_bytecode(W_bytecode *bc, const char *filename) {
 		goto error;
 	}
 	if(hdr.bom != 0xFEFF) {
-		w_error("w_load_bytecode: endianess issue");
-		goto error;
+		if(hdr.bom == 0xFFFE) {
+			swapped = 1;
+		} else {
+			w_error("w_load_bytecode: endianess issue: 0x%04X", hdr.bom);
+			goto error;
+		}
 	}
+
+	if(swapped) {
+		hdr.chksum = fix_uint(hdr.chksum);
+		hdr.romsize = fix_uint(hdr.romsize);
+		printf("*** fixed endianess in header: Chksum: %02X; ROM size: %d\n", hdr.chksum, hdr.romsize);
+	}
+
 	if(hdr.chksum != get_checksum()) {
 		w_error("w_load_bytecode: checksum issue");
 		goto error;
@@ -1346,6 +1525,13 @@ int w_load_bytecode(W_bytecode *bc, const char *filename) {
 		w_error("w_load_bytecode: unable to read ROM");
 		goto error;
 	}
+
+	if(swapped) {
+		fprintf(stderr, "FIXME: fix the endianness in the loaded bytecode\n");
+		fix_endianess(bc);
+		goto error;
+	}
+
 	rv = 1;
 
 error:
