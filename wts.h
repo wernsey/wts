@@ -12,7 +12,7 @@ Each string literal consumes length+2 bytes */
 
 #define MAX_RAM		4096
 
-typedef signed short w_int;
+typedef signed short   w_int;
 typedef unsigned short w_uint;
 
 typedef unsigned short w_ptr;

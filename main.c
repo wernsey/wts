@@ -71,7 +71,7 @@ int main(int argc, char *argv[]) {
 		if(optind < argc) {
 			file = fopen(argv[optind], "r");
 			if(!file) {
-				w_error("unable to open %s", argv[1]);
+				w_error("unable to open %s", argv[optind]);
 				return 1;
 			}
 			if(!w_compile_file(&bytecodes, file)) {
