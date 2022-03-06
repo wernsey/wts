@@ -286,15 +286,15 @@ static w_ptr const_alloc(Parser *parser, w_uint size) {
 #define EMIT_ERROR 0xFFFF
 
 static w_ptr emit(Parser *parser, w_uint opcode) {
-	w_ptr addr = parser->ncode;	
-	
+	w_ptr addr = parser->ncode;
+
 	if(parser->ncode + sizeof(opcode) >= MAX_CODE) {
 		w_error("%u: insufficient code space", parser->line);
 		return EMIT_ERROR;
 	}
 	*((w_uint *)(parser->code + parser->ncode)) = opcode;
-	parser->ncode += sizeof(opcode);		
-	
+	parser->ncode += sizeof(opcode);
+
 	if(w_debug_info && parser->prev_line != parser->emit_line) {
 		W_line_number *line;
 		w_ptr line_ptr = const_alloc(parser, sizeof *line);
@@ -306,7 +306,7 @@ static w_ptr emit(Parser *parser, w_uint opcode) {
 		parser->lines = line_ptr;
 		parser->emit_line = parser->prev_line;
 	}
-	
+
 	return addr;
 }
 
@@ -314,17 +314,19 @@ static w_ptr emit(Parser *parser, w_uint opcode) {
 #define WORD_OPERAND 0x80
 
 static w_ptr emit_opr(Parser *parser, w_uint opcode, w_int operand) {
-	w_ptr addr = parser->ncode;	
+	w_ptr addr = parser->ncode;
+	assert(!(addr & 0x1)); /* Must be word aligned */
 	assert(opcode < 0x40);
+
+	if(parser->ncode + sizeof(opcode) >= MAX_CODE) {
+		w_error("%u: insufficient code space", parser->line);
+		return EMIT_ERROR;
+	}
 	if(operand >= 0 && operand <= 0xFF) {
-		if(parser->ncode + sizeof(opcode) >= MAX_CODE) {
-			w_error("%u: insufficient code space", parser->line);
-			return EMIT_ERROR;
-		}
-		*((w_uint *)(parser->code + parser->ncode)) = opcode | BYTE_OPERAND | (operand << 8);
-		parser->ncode += sizeof(opcode);		
+		*((w_uint *)(parser->code + parser->ncode)) = opcode | BYTE_OPERAND | ((unsigned char)operand << 8);
+		parser->ncode += sizeof(opcode);
 	} else {
-		parser->code[parser->ncode] = opcode | WORD_OPERAND;
+		*((w_uint *)(parser->code + parser->ncode)) = opcode | WORD_OPERAND;
 		parser->ncode += sizeof(opcode);
 		if(parser->ncode + sizeof(operand) >= MAX_CODE) {
 			w_error("%u: insufficient code space", parser->line);
@@ -333,7 +335,7 @@ static w_ptr emit_opr(Parser *parser, w_uint opcode, w_int operand) {
 		*((w_int *)(parser->code + parser->ncode)) = operand;
 		parser->ncode += sizeof(operand);
 	}
-	
+
 	if(w_debug_info && parser->prev_line != parser->emit_line) {
 		W_line_number *line;
 		w_ptr line_ptr = const_alloc(parser, sizeof *line);
@@ -345,7 +347,7 @@ static w_ptr emit_opr(Parser *parser, w_uint opcode, w_int operand) {
 		parser->lines = line_ptr;
 		parser->emit_line = parser->prev_line;
 	}
-	
+
 	return addr;
 }
 
@@ -493,7 +495,7 @@ static int get_token(Parser *parser) {
 		unget_char(parser);
 		parser->lexeme[parser->lpos] = '\0';
 		key.name = parser->lexeme;
-		
+
 		kw = bsearch(&key, keywords, sizeof(keywords)/sizeof(keywords[0]) - 1, sizeof(struct Keyword), &kw_cmp);
 		if(kw)
 			return kw->token;
@@ -596,7 +598,7 @@ static int parse_expr(Parser *parser);
 
 static int parse_atom(Parser *parser) {
 	if(accept(parser, TT_INT)) {
-		int value = atoi(parser->lexeme);
+		w_int value = atoi(parser->lexeme);
 		EMIT_OPR(parser, I_PUSHN, value);
 	} else if(accept(parser, TT_STR)) {
 		w_ptr a = intern_string(parser, parser->lexeme, parser->lpos);
@@ -784,16 +786,16 @@ noargs:
 		if(!expect(parser, TT_ID)) return 0;
 		name = intern_string(parser, parser->lexeme, parser->lpos);
 		if(name == EMIT_ERROR) return 0;
-		
+
 		if(parser->ncode + sizeof(w_ptr) + sizeof(w_ptr) >= MAX_CODE) {
 			w_error("%u: insufficient code space", parser->line);
 			return EMIT_ERROR;
 		}
 		*((w_uint *)(parser->code + parser->ncode)) = opcode | WORD_OPERAND;
-		parser->ncode += sizeof(opcode);		
+		parser->ncode += sizeof(opcode);
 		*((w_uint *)(parser->code + parser->ncode)) = name;
 		parser->ncode += sizeof(name);
-		
+
 	} else if(accept(parser, TT_RETURN)) {
 		EMIT(parser, I_RET);
 	} else if(accept(parser, TT_END)) {
@@ -806,7 +808,7 @@ noargs:
 		*((w_ptr *)(parser->code + a)) |= WORD_OPERAND;
 		a = parser->ncode;
 		EMIT(parser, I_NOP);
-		
+
 		if(!expect(parser, TT_THEN)) return 0;
 		if(!parse_stmt(parser, 0)) return 0;
 
@@ -873,7 +875,7 @@ static w_uint decode(unsigned char *code, w_ptr *pc, w_uint *operand) {
 	w_uint op = opcode & 0x3F;
 	*pc += 2;
 	if(opcode & BYTE_OPERAND) {
-		*operand = opcode >> 8;
+		*operand = (opcode >> 8) & 0xFF;
 	} else if(opcode & WORD_OPERAND) {
 		*operand = WORD_DEREF(code, *pc);
 		*pc += 2;
@@ -924,7 +926,7 @@ static void init_parser(Parser *parser, struct input_reader *reader) {
 
 	parser->ncode = 0;
 	memset(parser->code, 0, MAX_CODE);
-	
+
 	parser->meta_size = sizeof(struct W_meta_header);
 	memset(parser->meta, 0, MAX_CONST);
 
@@ -1072,7 +1074,7 @@ static void dump_bytecode(const W_bytecode *bc, FILE *dest) {
 					fputs("return value\n", dest);
 
 				break;
-			case I_POPV : 
+			case I_POPV :
 				fprintf(dest, "%-8s %-4d ; ", "POPV", operand);
 				a = metahdr->vars;
 				while(a) {
@@ -1286,29 +1288,16 @@ static void fix_bytecode(const W_bytecode *bc) {
 	unsigned char *code = REAL_ADDR(bc->rom, hdr->code_offset);
 
 	while(p < hdr->code_size) {
-		printf("@ %04X  %02X", p, code[p]);
-		switch(code[p]) {
-			case I_PUSHN   :
-			case I_PUSHS   :
-			case I_PUSHV   :
-			case I_POPV    :
-			case I_GOTO    :
-			case I_GOSUB   :
-			case I_JMP	   :
-			case I_JZ      :
-			case I_CALL	   : {
-				w_uint *op = (w_uint *)&code[p + 1];
-				printf(" -> %04X\n", *op);
-			} break;
-			default: break;
-		}
-		printf("\n");
-		p = next_instruction(code, p);
+		w_uint *op = (w_uint *)(code + p);
+		/*printf("@ %04X: %04X", p, *op);*/
+		*op = fix_uint(*op);
+		/*printf(" -> %04X\n", *op);*/
+		p += 2;
 	}
 }
 
 static void fix_endianess(W_bytecode *bc) {
-	FILE *dest = stdout;
+	/*FILE *dest = stdout;*/
 	w_ptr a;
 	W_bytecode_header *hdr = REAL_ADDR(bc->rom, 0);
 	char *meta;
@@ -1319,7 +1308,7 @@ static void fix_endianess(W_bytecode *bc) {
 	hdr->meta_offset = fix_uint(hdr->meta_offset);
 	hdr->meta_size = fix_uint(hdr->meta_size);
 
-	fprintf(dest, "Sizeofs:\n");
+	/*fprintf(dest, "Sizeofs:\n");
 	fprintf(dest, " * W_variable_meta ..: %u\n", (w_uint)sizeof(struct W_variable_meta));
 	fprintf(dest, " * W_string_head ....: %u\n", (w_uint)sizeof(struct W_string_head));
 	fprintf(dest, " * W_label ..........: %u\n", (w_uint)sizeof(struct W_label));
@@ -1328,12 +1317,10 @@ static void fix_endianess(W_bytecode *bc) {
 	fprintf(dest, "hdr->code_offset @ %u\n", hdr->code_offset);
 	fprintf(dest, "hdr->code_size   = %u\n", hdr->code_size);
 	fprintf(dest, "hdr->meta_offset @ %u\n", hdr->meta_offset);
-	fprintf(dest, "hdr->meta_size   = %u\n", hdr->meta_size);
+	fprintf(dest, "hdr->meta_size   = %u\n", hdr->meta_size);*/
 
 	meta = REAL_ADDR(bc->rom, hdr->meta_offset);
 	metahdr = REAL_ADDR(bc->rom, hdr->meta_offset);
-
-	fprintf(dest, "Code size ......: %u bytes\n", hdr->meta_offset - hdr->code_offset);
 
 	metahdr->strings = fix_uint(metahdr->strings);
 	metahdr->vars = fix_uint(metahdr->vars);
@@ -1341,66 +1328,70 @@ static void fix_endianess(W_bytecode *bc) {
 	metahdr->labels = fix_uint(metahdr->labels);
 	metahdr->lines = fix_uint(metahdr->lines);
 
+	/*
+	fprintf(dest, "Code size ......: %u bytes\n", hdr->meta_offset - hdr->code_offset);
 	fprintf(dest, "Meta size ......: %u bytes\n", hdr->meta_size);
 
 	fprintf(dest, "Strings @ %u\n", metahdr->strings);
 	fprintf(dest, "Vars    @ %u (%u)\n", metahdr->vars, metahdr->nvars);
 	fprintf(dest, "Labels  @ %u\n", metahdr->labels);
 	fprintf(dest, "Lines   @ %u\n", metahdr->lines);
+	*/
 
 	if(metahdr->strings) {
 		w_ptr slen = 0, n = 0;
-		fprintf(dest, "Strings ........:\n");
+		/*fprintf(dest, "Strings ........:\n");*/
 		a = metahdr->strings;
 		while(a) {
 			W_string_head *head = REAL_ADDR(meta, a);
 			head->next = fix_uint(head->next);
 
-			fprintf(dest, "  %04X: %-3d %04X \"", a, head->len, head->next);
+			/*fprintf(dest, "  %04X: %-3d %04X \"", a, head->len, head->next);*/
 			slen += head->len;
 			a += sizeof(struct W_string_head);
-			out_string(meta + a, dest);
-			fputs("\"\n", dest);
+
+			/*out_string(meta + a, dest);
+			fputs("\"\n", dest);*/
 
 			a = head->next;
 
 			n++;
 		}
-		fprintf(dest, "  * Total length ....: %u + %u + %u bytes \n", slen, n, n * (unsigned short)sizeof(struct W_string_head));
+		/*fprintf(dest, "  * Total length ....: %u + %u + %u bytes \n", slen, n, n * (unsigned short)sizeof(struct W_string_head));*/
 	}
 
 	if(metahdr->vars) {
-		fprintf(dest, "Variables ......: %u\n", metahdr->nvars);
+		/*fprintf(dest, "Variables ......: %u\n", metahdr->nvars);*/
 		a = metahdr->vars;
 		while(a) {
-			char *vname;
+			/*char *vname;*/
 			W_variable_meta *var = REAL_ADDR(meta, a);
 			var->name = fix_uint(var->name);
 			var->index = fix_uint(var->index);
 			var->next = fix_uint(var->next);
-			vname = REAL_ADDR(meta, var->name + sizeof(struct W_string_head));
-			fprintf(dest, "  %04X: %-16s @ %d\n", a, vname, var->index);
+			/*vname = REAL_ADDR(meta, var->name + sizeof(struct W_string_head));
+			fprintf(dest, "  %04X: %-16s @ %d\n", a, vname, var->index);*/
 			a = var->next;
 		}
 	}
 
 	if(metahdr->labels) {
-		fprintf(dest, "Labels .........:\n");
+		/*fprintf(dest, "Labels .........:\n");*/
 		a = metahdr->labels;
 		while(a) {
-			char *vname;
+			/*char *vname;*/
 			W_label *label = REAL_ADDR(meta, a);
 			label->name = fix_uint(label->name);
 			label->dest = fix_uint(label->dest);
 			label->next = fix_uint(label->next);
-			vname = REAL_ADDR(meta, label->name);
-			fprintf(dest, "  %04X: %-16s => %04X\n", a, vname + sizeof(struct W_string_head), label->dest);
+			/*vname = REAL_ADDR(meta, label->name);
+			fprintf(dest, "  %04X: %-16s => %04X\n", a, vname + sizeof(struct W_string_head), label->dest);*/
 			a = label->next;
 		}
 	}
 
 	if(metahdr->lines) {
-		fprintf(dest, "Lines ..........:\n");
+		/*fprintf(dest, "Lines ..........:\n");*/
 		a = metahdr->lines;
 		while(a) {
 			W_line_number *line = REAL_ADDR(meta, a);
@@ -1408,7 +1399,7 @@ static void fix_endianess(W_bytecode *bc) {
 			line->dest = fix_uint(line->dest);
 			line->next = fix_uint(line->next);
 
-			fprintf(dest, "  %04X: Line %u at %04X\n", a, line->line, line->dest);
+			/*fprintf(dest, "  %04X: Line %u at %04X\n", a, line->line, line->dest);*/
 			a = line->next;
 		}
 	}
@@ -1450,7 +1441,7 @@ int w_load_bytecode(W_bytecode *bc, const char *filename) {
 	if(swapped) {
 		hdr.chksum = fix_uint(hdr.chksum);
 		hdr.romsize = fix_uint(hdr.romsize);
-		printf("*** fixed endianess in header: Chksum: %02X; ROM size: %d\n", hdr.chksum, hdr.romsize);
+		/*printf("*** fixed endianess in header: Chksum: %02X; ROM size: %d\n", hdr.chksum, hdr.romsize);*/
 	}
 
 	if(hdr.chksum != get_checksum()) {
@@ -1464,11 +1455,8 @@ int w_load_bytecode(W_bytecode *bc, const char *filename) {
 		goto error;
 	}
 
-	if(swapped) {
-		fprintf(stderr, "FIXME: fix the endianness in the loaded bytecode\n");
+	if(swapped)
 		fix_endianess(bc);
-		goto error;
-	}
 
 	rv = 1;
 
@@ -1491,6 +1479,7 @@ static w_ptr rt_alloc(W_runtime *rt, w_uint size) {
 	/* Of course, the above makes the assumption that rt->ram[] is aligned */
 	HeapObj *obj;
 	w_ptr addr = rt->bump;
+
 	if(rt->bump + tsize > MAX_RAM) {
 		/* TODO: GC of all the strings in the dynamic memory */
 		return w_error("out of runtime memory");
@@ -1585,7 +1574,7 @@ static int run(W_runtime *rt, w_ptr pc) {
 
 			case I_PUSHN  :
 				if(rt->sp == MAX_STACK)
-					return w_error("%u: stack overflow @2", find_line(rt, pc));
+					return w_error("%u: stack overflow @%d", find_line(rt, pc), __LINE__);
 				stack[rt->sp].type = WV_NUM;
 				stack[rt->sp].v.n = (w_int)operand;
 				rt->sp++;
@@ -1598,7 +1587,7 @@ static int run(W_runtime *rt, w_ptr pc) {
 				str = (char *)str_head + sizeof(struct W_string_head);
 
 				if(rt->sp == MAX_STACK)
-					return w_error("%u: stack overflow @3", find_line(rt, pc));
+					return w_error("%u: stack overflow @%d", find_line(rt, pc), __LINE__);
 				rt->stack[rt->sp].type = WV_STR;
 
 				rt->stack[rt->sp].v.sp = rt_alloc(rt, str_head->len + 1);
@@ -1611,16 +1600,16 @@ static int run(W_runtime *rt, w_ptr pc) {
 
 			case I_PUSHV :
 				if(rt->sp == MAX_STACK)
-					return w_error("%u: stack overflow @4", find_line(rt, pc));
+					return w_error("%u: stack overflow @%d", find_line(rt, pc), __LINE__);
 				var = &rt->variables[operand];
 				stack[rt->sp].type = var->type;
 				stack[rt->sp].v = var->v;
 				rt->sp++;
 				break;
-				
+
 			case I_POPV :
 				if(rt->sp == 0)
-					return w_error("%u: stack underflow @1", find_line(rt, pc));
+					return w_error("%u: stack underflow @%d", find_line(rt, pc), __LINE__);
 				rt->sp--;
 				var = &rt->variables[operand];
 				var->type = stack[rt->sp].type;
@@ -1631,28 +1620,28 @@ static int run(W_runtime *rt, w_ptr pc) {
 			case I_GOTO  :
 				pc = operand;
 				break;
-			
+
 			case I_GOSUB  :
 				stack[rt->sp].type = WV_PTR;
 				stack[rt->sp].v.p = pc;
 				rt->sp++;
 				pc = operand;
 				break;
-			
+
 			case I_RET :
 				if(rt->sp == 0 || stack[--rt->sp].type != WV_PTR)
 					return w_error("%u: bad return", find_line(rt, pc));
 				pc = stack[rt->sp].v.p;
 				break;
-			
+
 			case I_JZ :
 				if(rt->sp == 0)
-					return w_error("%u: stack underflow @2", find_line(rt, pc));
+					return w_error("%u: stack underflow @d", find_line(rt, pc), __LINE__);
 				rt->sp--;
 				if(!w_val_as_number(rt, &stack[rt->sp]))
 					pc = operand;
 				break;
-				
+
 			case I_CALL  : {
 
 				w_uint argc;
@@ -1882,7 +1871,8 @@ int w_return_number(W_runtime *rt, w_int num) {
 int w_return_stringl(W_runtime *rt, const char *str, size_t len) {
 	rt->variables[0].type = WV_STR;
 	rt->variables[0].v.sp = rt_alloc(rt, len + 1);
-	if(!rt->variables[0].v.sp) return 0;
+	if(!rt->variables[0].v.sp)
+		return 0;
 
 	strcpy(REAL_ADDR(rt->ram, rt->variables[0].v.sp + sizeof(struct HeapObj)), str);
 
@@ -1924,11 +1914,10 @@ static int bif_input(W_runtime *rt, int argc, W_value *argv) {
 		return w_error("%u: unable to read input: %s", w_current_line(rt), strerror(errno));
 
 	len = strlen(buffer);
-	while(strchr("\r\n", buffer[len-1]))
+	while(len && strchr("\r\n", buffer[len-1]))
 		buffer[--len] = '\0';
 
 	return w_return_stringl(rt, buffer, len);
-	/*return w_return_string(rt, buffer);*/
 }
 
 #ifdef DEBUG_GC
