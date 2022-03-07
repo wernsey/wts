@@ -16,7 +16,9 @@ WTS - What The Script!?
 
 /* I'll keep the code that helps me debug the GC
 around for a while longer, given its complexity */
-#define DEBUG_GC
+#ifndef DEBUG_GC
+#  define DEBUG_GC 0
+#endif
 
 /* Size of the buffer that will hold string constants and
 identifiers during parsing */
@@ -1472,53 +1474,7 @@ typedef struct HeapObj {
 	w_ptr mark;
 } HeapObj;
 
-#define ALIGN(x)  (((x) + 1) & 0xFFFE)
-
-static w_ptr rt_alloc(W_runtime *rt, w_uint size) {
-	w_uint tsize = ALIGN(sizeof(struct HeapObj) + size);
-	/* Of course, the above makes the assumption that rt->ram[] is aligned */
-	HeapObj *obj;
-	w_ptr addr = rt->bump;
-
-	if(rt->bump + tsize > MAX_RAM) {
-		/* TODO: GC of all the strings in the dynamic memory */
-		return w_error("out of runtime memory");
-	}
-	rt->bump += tsize;
-	obj = REAL_ADDR(rt->ram, addr);
-	obj->size = tsize;
-	obj->mark = 0;
-	return addr;
-}
-
-static w_uint find_line_meta(const char *meta, w_ptr pc) {
-	w_ptr a, last = 0xFFFF;
-	W_meta_header *metahdr = (W_meta_header *)meta;
-	if(!metahdr->lines)
-		return 0;
-
-	a = metahdr->lines;
-	while(a) {
-		W_line_number *line = REAL_ADDR(meta, a);
-		if(pc < last && pc >= line->dest)
-			return line->line;
-		last = line->dest;
-		a = line->next;
-	}
-
-	return 0;
-}
-
-static w_uint find_line(W_runtime *rt, w_ptr pc) {
-	return find_line_meta(rt->meta, pc);
-}
-
-w_uint w_current_line(W_runtime *rt) {
-	return find_line_meta(rt->meta, rt->pc);
-}
-
-
-#ifdef DEBUG_GC
+#if DEBUG_GC
 static void gc_debug_strings(W_runtime *rt) {
 	w_ptr addr = rt->heap;
 	while(addr < rt->bump) {
@@ -1555,7 +1511,7 @@ static unsigned int garbage_collect(W_runtime *rt) {
 	initial = rt->bump;
 	count = rt->nvars + rt->sp;
 
-#ifdef DEBUG_GC
+#if DEBUG_GC
 	printf("Garbage collecting... (%u + %u = %u)\n", rt->nvars, rt->sp, count);
 
 	/* Step 0: Mark all the reachable strings... */
@@ -1570,7 +1526,7 @@ static unsigned int garbage_collect(W_runtime *rt) {
 	gc_debug_strings(rt);
 
 	/* Step 1: Compute the forwarding pointer */
-#ifdef DEBUG_GC
+#if DEBUG_GC
 	printf("Step 1...\n");
 #endif
 	addr = rt->heap;
@@ -1586,14 +1542,14 @@ static unsigned int garbage_collect(W_runtime *rt) {
 	gc_debug_strings(rt);
 
 	/* Step 2: Update the pointers */
-#ifdef DEBUG_GC
+#if DEBUG_GC
 	printf("Step 2...\n");
 #endif
 	for(i = 0; i < count; i++) {
 		if(rt->variables[i].type == WV_STR) {
 			obj = REAL_ADDR(rt->ram, rt->variables[i].v.sp);
 			assert(obj->mark);
-#ifdef DEBUG_GC
+#if DEBUG_GC
 			printf("Updating: %04X => %04X\n", rt->variables[i].v.sp, obj->mark);
 #endif
 			rt->variables[i].v.sp = obj->mark;
@@ -1601,14 +1557,14 @@ static unsigned int garbage_collect(W_runtime *rt) {
 	}
 
 	/* Step 3: Move the objects */
-#ifdef DEBUG_GC
+#if DEBUG_GC
 	printf("Step 3...\n");
 #endif
 	addr = rt->heap;
 	while(addr < rt->bump) {
 		obj = REAL_ADDR(rt->ram, addr);
 		if(obj->mark) {
-#ifdef DEBUG_GC
+#if DEBUG_GC
 			printf("Moving: %04X => %04X\n", addr, obj->mark);
 #endif
 			assert(!(obj->mark & 0x1));
@@ -1622,12 +1578,66 @@ static unsigned int garbage_collect(W_runtime *rt) {
 
 	rt->bump = bump;
 
-#ifdef DEBUG_GC
+#if DEBUG_GC
 	printf("New bump: %04X\n", rt->bump);
 	gc_debug_strings(rt);
 	printf("Garbage collecting done. %u bytes reclaimed\n", initial - rt->bump);
 #endif
 	return initial - rt->bump;
+}
+
+#define ALIGN(x)  (((x) + 1) & 0xFFFE)
+
+static w_ptr rt_alloc(W_runtime *rt, w_uint size) {
+	w_uint tsize = ALIGN(sizeof(struct HeapObj) + size);
+	/* Of course, the above makes the assumption that rt->ram[] is aligned */
+	HeapObj *obj;
+	w_ptr addr;
+
+	if(rt->bump + tsize > MAX_RAM) {
+		/* TODO: GC of all the strings in the dynamic memory */
+		/*return w_error("out of runtime memory");*/
+		unsigned int bytes = garbage_collect(rt);
+#if DEBUG_GC
+		printf("*** Garbage collected %u bytes\n", bytes);
+#else
+		(void)bytes;
+#endif	
+		if(rt->bump + tsize > MAX_RAM) 
+			return w_error("insufficient runtime memory");
+	}
+	addr = rt->bump;
+	rt->bump += tsize;
+	obj = REAL_ADDR(rt->ram, addr);
+	obj->size = tsize;
+	obj->mark = 0;
+	return addr;
+}
+
+static w_uint find_line_meta(const char *meta, w_ptr pc) {
+	w_ptr a, last = 0xFFFF;
+	W_meta_header *metahdr = (W_meta_header *)meta;
+	if(!metahdr->lines)
+		return 0;
+
+	a = metahdr->lines;
+	while(a) {
+		W_line_number *line = REAL_ADDR(meta, a);
+		if(pc < last && pc >= line->dest)
+			return line->line;
+		last = line->dest;
+		a = line->next;
+	}
+
+	return 0;
+}
+
+static w_uint find_line(W_runtime *rt, w_ptr pc) {
+	return find_line_meta(rt->meta, pc);
+}
+
+w_uint w_current_line(W_runtime *rt) {
+	return find_line_meta(rt->meta, rt->pc);
 }
 
 #define CHAR_PTR(x) REAL_ADDR(rt->ram, x + sizeof(struct HeapObj))
@@ -1671,6 +1681,8 @@ static int run(W_runtime *rt, w_ptr pc) {
 	unsigned char *code = rt->code;
 
 	w_ptr done = 0;
+	
+	w_uint ctr = 0;
 
 	assert(rt->ncode > 0);
 
@@ -1680,6 +1692,7 @@ static int run(W_runtime *rt, w_ptr pc) {
 		opcode = decode(code, &pc, &operand);
 
 		rt->pc = pc;
+		ctr++;
 
 		switch(opcode) {
 			case I_NOP : break;
@@ -1701,12 +1714,12 @@ static int run(W_runtime *rt, w_ptr pc) {
 
 				if(rt->sp == MAX_STACK)
 					return w_error("%u: stack overflow @%d", find_line(rt, pc), __LINE__);
-				rt->stack[rt->sp].type = WV_STR;
+				stack[rt->sp].type = WV_STR;
 
-				rt->stack[rt->sp].v.sp = rt_alloc(rt, str_head->len + 1);
-				if(!rt->stack[rt->sp].v.sp) return 0;
+				stack[rt->sp].v.sp = rt_alloc(rt, str_head->len + 1);
+				if(!stack[rt->sp].v.sp) return 0;
 
-				strcpy(CHAR_PTR(rt->stack[rt->sp].v.sp), str);
+				strcpy(CHAR_PTR(stack[rt->sp].v.sp), str);
 
 				rt->sp++;
 			} break;
@@ -1828,10 +1841,13 @@ static int run(W_runtime *rt, w_ptr pc) {
 				const char *a, *b;
 				char c[256];
 				size_t alen, blen, len;
-
-				b = w_as_string(rt, &stack[--rt->sp]);
-				a = w_as_string(rt, &stack[--rt->sp]);
-
+				
+				b = w_as_string(rt, &stack[rt->sp-1]);
+				a = w_as_string(rt, &stack[rt->sp-2]); 
+				/* If the line above triggered a garbage collection, `b` might point somewhere invalid, so get `b` again */
+				b = w_as_string(rt, &stack[rt->sp-1]); 
+				rt->sp -= 2;
+				
 				alen = strlen(a);
 				blen = strlen(b);
 				len = alen + blen;
@@ -1847,7 +1863,7 @@ static int run(W_runtime *rt, w_ptr pc) {
 				stack[rt->sp].type = WV_STR;
 				stack[rt->sp].v.sp = rt_alloc(rt, len + 1);
 				if(!stack[rt->sp].v.sp) return 0;
-				strcpy(CHAR_PTR(rt->stack[rt->sp].v.sp), c);
+				strcpy(CHAR_PTR(stack[rt->sp].v.sp), c);
 
 				rt->sp++;
 			} break;
@@ -1867,8 +1883,9 @@ static int run(W_runtime *rt, w_ptr pc) {
 						case I_CMPLE : c = a <= b; break;
 					}
 				} else {
-					const char *b = w_as_string(rt, &stack[--rt->sp]);
-					const char *a = w_as_string(rt, &stack[--rt->sp]);
+					const char *a, *b;
+					b = w_as_string(rt, &stack[--rt->sp]);
+					a = w_as_string(rt, &stack[--rt->sp]);
 					switch(opcode) {
 						case I_CMPEQ : c = !strcmp(a,b); break;
 						case I_CMPLT : c = strcmp(a,b) < 0; break;
@@ -1964,7 +1981,7 @@ const char *w_as_string(W_runtime *rt, W_value *val) {
 #endif
 		val->type = WV_STR;
 		val->v.sp = rt_alloc(rt, len + 1);
-		strncpy(CHAR_PTR(val->v.sp), buffer, len);
+		strncpy(CHAR_PTR(val->v.sp), buffer, len+1);
 	}
 	assert(val->type == WV_STR);
 	return CHAR_PTR(val->v.sp);
@@ -2038,6 +2055,7 @@ static int bif_print(W_runtime *rt, int argc, W_value *argv) {
 		}
 	}
 	fputs("\n", stdout);
+	fflush(stdout);
 	return 1;
 }
 
