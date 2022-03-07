@@ -1517,6 +1517,119 @@ w_uint w_current_line(W_runtime *rt) {
 	return find_line_meta(rt->meta, rt->pc);
 }
 
+
+#ifdef DEBUG_GC
+static void gc_debug_strings(W_runtime *rt) {
+	w_ptr addr = rt->heap;
+	while(addr < rt->bump) {
+		HeapObj *obj = REAL_ADDR(rt->ram, addr);
+
+		char *str = REAL_ADDR(rt->ram, addr + sizeof(struct HeapObj));
+		printf("@ %04X [%04X]: \"%s\"\n", addr, obj->mark, str);
+
+		addr += obj->size;
+	}
+}
+#else
+#  define gc_debug_strings(x)
+#endif
+
+/*
+Mark-compact garbage collector.
+
+References:
+https://en.wikipedia.org/wiki/Mark-compact_algorithm#LISP2_algorithm
+https://github.com/munificent/lisp2-gc
+
+My implementation is simpler in that, since there are only strings in
+the heap, there's no need to chase pointers within the heap objects.
+*/
+static unsigned int garbage_collect(W_runtime *rt) {
+	w_ptr addr, bump, i, count, initial;
+	HeapObj *obj, *dest;
+
+	/* I rely on rt->heap to be non-zero so that
+	0 values can be used for unreachable objects */
+	assert(rt->heap);
+
+	initial = rt->bump;
+	count = rt->nvars + rt->sp;
+
+#ifdef DEBUG_GC
+	printf("Garbage collecting... (%u + %u = %u)\n", rt->nvars, rt->sp, count);
+
+	/* Step 0: Mark all the reachable strings... */
+	printf("Step 0...\n");
+#endif
+	for(i = 0; i < count; i++) {
+		if(rt->variables[i].type == WV_STR) {
+			obj = REAL_ADDR(rt->ram, rt->variables[i].v.sp);
+			obj->mark = 0xFFFF;
+		}
+	}
+	gc_debug_strings(rt);
+
+	/* Step 1: Compute the forwarding pointer */
+#ifdef DEBUG_GC
+	printf("Step 1...\n");
+#endif
+	addr = rt->heap;
+	bump = rt->heap;
+	while(addr < rt->bump) {
+		obj = REAL_ADDR(rt->ram, addr);
+		if(obj->mark) {
+			obj->mark = bump;
+			bump += obj->size;
+		}
+		addr += obj->size;
+	}
+	gc_debug_strings(rt);
+
+	/* Step 2: Update the pointers */
+#ifdef DEBUG_GC
+	printf("Step 2...\n");
+#endif
+	for(i = 0; i < count; i++) {
+		if(rt->variables[i].type == WV_STR) {
+			obj = REAL_ADDR(rt->ram, rt->variables[i].v.sp);
+			assert(obj->mark);
+#ifdef DEBUG_GC
+			printf("Updating: %04X => %04X\n", rt->variables[i].v.sp, obj->mark);
+#endif
+			rt->variables[i].v.sp = obj->mark;
+		}
+	}
+
+	/* Step 3: Move the objects */
+#ifdef DEBUG_GC
+	printf("Step 3...\n");
+#endif
+	addr = rt->heap;
+	while(addr < rt->bump) {
+		obj = REAL_ADDR(rt->ram, addr);
+		if(obj->mark) {
+#ifdef DEBUG_GC
+			printf("Moving: %04X => %04X\n", addr, obj->mark);
+#endif
+			assert(!(obj->mark & 0x1));
+			dest = REAL_ADDR(rt->ram, obj->mark);
+
+			obj->mark = 0;
+			memmove(dest, obj, obj->size);
+		}
+		addr += obj->size;
+	}
+
+	rt->bump = bump;
+
+#ifdef DEBUG_GC
+	printf("New bump: %04X\n", rt->bump);
+	gc_debug_strings(rt);
+	printf("Garbage collecting done. %u bytes reclaimed\n", initial - rt->bump);
+#endif
+	return initial - rt->bump;
+}
+
 #define CHAR_PTR(x) REAL_ADDR(rt->ram, x + sizeof(struct HeapObj))
 
 int w_init_runtime(W_runtime *rt, W_bytecode *bc) {
@@ -1896,12 +2009,25 @@ int w_return_string(W_runtime *rt, const char *str) {
 	return w_return_stringl(rt, str, strlen(str));
 }
 
+/**
+ * # Built-in functions
+ *
+ * These functions are built-in to the interpreter by default. See `w_init_stdlib()`
+ *
+ * ## `ERROR([msg])`
+ *
+ * Halts the interpreter and displays the optional error message `msg`
+ */
 static int bif_error(W_runtime *rt, int argc, W_value *argv) {
 	if(argc)
 		return w_error("%u: %s", w_current_line(rt), w_as_string(rt, &argv[0]));
 	return w_error("%u: ?", w_current_line(rt));
 }
 
+/**
+ * ## `PRINT(v1,v2,v3,...)`
+ * Prints the values `v1`, `v2`, `v3`, etc. to the terminal.
+ */
 static int bif_print(W_runtime *rt, int argc, W_value *argv) {
 	int i;
 	for(i = 0; i < argc; i++) {
@@ -1915,6 +2041,10 @@ static int bif_print(W_runtime *rt, int argc, W_value *argv) {
 	return 1;
 }
 
+/**
+ * ## `INPUT([prompt])`
+ * Prompts the user for input using an optional message `prompt`, and returns the user input as a string.
+ */
 static int bif_input(W_runtime *rt, int argc, W_value *argv) {
 	char buffer[256];
 	size_t len;
@@ -1933,124 +2063,24 @@ static int bif_input(W_runtime *rt, int argc, W_value *argv) {
 	return w_return_stringl(rt, buffer, len);
 }
 
-#ifdef DEBUG_GC
-static void gc_debug_strings(W_runtime *rt) {
-	w_ptr addr = rt->heap;
-	while(addr < rt->bump) {
-		HeapObj *obj = REAL_ADDR(rt->ram, addr);
-
-		char *str = REAL_ADDR(rt->ram, addr + sizeof(struct HeapObj));
-		printf("@ %04X [%04X]: \"%s\"\n", addr, obj->mark, str);
-
-		addr += obj->size;
-	}
-}
-#else
-#  define gc_debug_strings(x)
-#endif
-
-/*
-Mark-compact garbage collector.
-
-References:
-https://en.wikipedia.org/wiki/Mark-compact_algorithm#LISP2_algorithm
-https://github.com/munificent/lisp2-gc
-
-My implementation is simpler in that, since there are only strings in
-the heap, there's no need to chase pointers within the heap objects.
-*/
-static unsigned int garbage_collect(W_runtime *rt) {
-	w_ptr addr, bump, i, count, initial;
-	HeapObj *obj, *dest;
-
-	/* I rely on rt->heap to be non-zero so that
-	0 values can be used for unreachable objects */
-	assert(rt->heap);
-
-	initial = rt->bump;
-	count = rt->nvars + rt->sp;
-
-#ifdef DEBUG_GC
-	printf("Garbage collecting... (%u + %u = %u)\n", rt->nvars, rt->sp, count);
-
-	/* Step 0: Mark all the reachable strings... */
-	printf("Step 0...\n");
-#endif
-	for(i = 0; i < count; i++) {
-		if(rt->variables[i].type == WV_STR) {
-			obj = REAL_ADDR(rt->ram, rt->variables[i].v.sp);
-			obj->mark = 0xFFFF;
-		}
-	}
-	gc_debug_strings(rt);
-
-	/* Step 1: Compute the forwarding pointer */
-#ifdef DEBUG_GC
-	printf("Step 1...\n");
-#endif
-	addr = rt->heap;
-	bump = rt->heap;
-	while(addr < rt->bump) {
-		obj = REAL_ADDR(rt->ram, addr);
-		if(obj->mark) {
-			obj->mark = bump;
-			bump += obj->size;
-		}
-		addr += obj->size;
-	}
-	gc_debug_strings(rt);
-
-	/* Step 2: Update the pointers */
-#ifdef DEBUG_GC
-	printf("Step 2...\n");
-#endif
-	for(i = 0; i < count; i++) {
-		if(rt->variables[i].type == WV_STR) {
-			obj = REAL_ADDR(rt->ram, rt->variables[i].v.sp);
-			assert(obj->mark);
-#ifdef DEBUG_GC
-			printf("Updating: %04X => %04X\n", rt->variables[i].v.sp, obj->mark);
-#endif
-			rt->variables[i].v.sp = obj->mark;
-		}
-	}
-
-	/* Step 3: Move the objects */
-#ifdef DEBUG_GC
-	printf("Step 3...\n");
-#endif
-	addr = rt->heap;
-	while(addr < rt->bump) {
-		obj = REAL_ADDR(rt->ram, addr);
-		if(obj->mark) {
-#ifdef DEBUG_GC
-			printf("Moving: %04X => %04X\n", addr, obj->mark);
-#endif
-			dest = REAL_ADDR(rt->ram, obj->mark);
-
-			obj->mark = 0;
-			memmove(dest, obj, obj->size);
-		}
-		addr += obj->size;
-	}
-
-	rt->bump = bump;
-
-#ifdef DEBUG_GC
-	printf("New bump: %04X\n", rt->bump);
-	gc_debug_strings(rt);
-	printf("Garbage collecting done. %u bytes reclaimed\n", initial - rt->bump);
-#endif
-	return initial - rt->bump;
-}
-
+/**
+ * ## `GC()`
+ * Invokes the garbage collector.
+ *
+ * Returns the number of bytes reclaimed.
+ */
 static int bif_gc(W_runtime *rt, int argc, W_value *argv) {
+	unsigned int reclaimed;
 	(void)argc;
 	(void)argv;
-	garbage_collect(rt);
-	return 1;
+	reclaimed = garbage_collect(rt);
+	return w_return_number(rt, reclaimed);
 }
 
+/**
+ * ## `MIN(v1,v2,v3,...)`
+ * Returns the smallest value among its arguments `v1`, `v2`, `v3`, etc
+ */
 static int bif_min(W_runtime *rt, int argc, W_value *argv) {
 	int i;
 	w_int min = 0x7FFF, n;
@@ -2062,6 +2092,10 @@ static int bif_min(W_runtime *rt, int argc, W_value *argv) {
 	return w_return_number(rt, min);
 }
 
+/**
+ * ## `MAX(v1,v2,v3,...)`
+ * Returns the largest value among its arguments `v1`, `v2`, `v3`, etc
+ */
 static int bif_max(W_runtime *rt, int argc, W_value *argv) {
 	int i;
 	w_int max = 0xFFFF, n;
@@ -2073,6 +2107,10 @@ static int bif_max(W_runtime *rt, int argc, W_value *argv) {
 	return w_return_number(rt, max);
 }
 
+/**
+ * ## `ASC(s)`
+ * Returns the ASCII value of the first character in the string `s`
+ */
 static int bif_asc(W_runtime *rt, int argc, W_value *argv) {
 	const char *s;
 	if(argc < 1)
@@ -2081,6 +2119,10 @@ static int bif_asc(W_runtime *rt, int argc, W_value *argv) {
 	return w_return_number(rt, s[0]);
 }
 
+/**
+ * ## `CHR(n)`
+ * Converts the ASCII value `n` to a string.
+ */
 static int bif_chr(W_runtime *rt, int argc, W_value *argv) {
 	char s[2] = {0,0};
 	if(argc < 1)
@@ -2089,6 +2131,10 @@ static int bif_chr(W_runtime *rt, int argc, W_value *argv) {
 	return w_return_string(rt, s);
 }
 
+/**
+ * ## `STR(v)`
+ * Converts the value `v` to a string.
+ */
 static int bif_str(W_runtime *rt, int argc, W_value *argv) {
 	const char *s;
 	if(argc < 1)
@@ -2097,6 +2143,22 @@ static int bif_str(W_runtime *rt, int argc, W_value *argv) {
 	return w_return_string(rt, s);
 }
 
+/**
+ * ## `NUM(v)`
+ * Converts the value `v` to a number.
+ */
+static int bif_num(W_runtime *rt, int argc, W_value *argv) {
+	w_int n;
+	if(argc < 1)
+		return w_return_number(rt, 0);
+	n = w_as_number(rt, &argv[0]);
+	return w_return_number(rt, n);
+}
+
+/**
+ * ## `LEN(s)`
+ * Returns the length of string `s`.
+ */
 static int bif_len(W_runtime *rt, int argc, W_value *argv) {
 	const char *s;
 	if(argc < 1)
@@ -2105,6 +2167,10 @@ static int bif_len(W_runtime *rt, int argc, W_value *argv) {
 	return w_return_number(rt, strlen(s));
 }
 
+/**
+ * ## `UCASE(s)`
+ * Converts the string `s` to uppercase
+ */
 static int bif_ucase(W_runtime *rt, int argc, W_value *argv) {
 	const char *s;
 	char o[256];
@@ -2118,6 +2184,10 @@ static int bif_ucase(W_runtime *rt, int argc, W_value *argv) {
 	return w_return_string(rt, o);
 }
 
+/**
+ * ## `LCASE(s)`
+ * Converts the string `s` to lowercase.
+ */
 static int bif_lcase(W_runtime *rt, int argc, W_value *argv) {
 	const char *s;
 	char o[256];
@@ -2131,6 +2201,10 @@ static int bif_lcase(W_runtime *rt, int argc, W_value *argv) {
 	return w_return_string(rt, o);
 }
 
+/**
+ * ## `LEFT(s, n)`
+ * Returns the `n` leftmost characters in `s`
+ */
 static int bif_left(W_runtime *rt, int argc, W_value *argv) {
 	const char *s;
 	char o[256];
@@ -2148,6 +2222,10 @@ static int bif_left(W_runtime *rt, int argc, W_value *argv) {
 	return w_return_string(rt, o);
 }
 
+/**
+ * ## `RIGHT(s, n)`
+ * Returns the `n` rightmost characters in `s`
+ */
 static int bif_right(W_runtime *rt, int argc, W_value *argv) {
 	const char *s;
 	w_int n;
@@ -2164,6 +2242,10 @@ static int bif_right(W_runtime *rt, int argc, W_value *argv) {
 	return w_return_string(rt, s);
 }
 
+/**
+ * ## `MID(s, m,n)`
+ * Returns `n` characters from the middle of `s` starting at index `m`
+ */
 static int bif_mid(W_runtime *rt, int argc, W_value *argv) {
 	const char *s;
 	w_int m,n;
@@ -2182,6 +2264,10 @@ static int bif_mid(W_runtime *rt, int argc, W_value *argv) {
 	return w_return_string(rt, o);
 }
 
+/**
+ * ## `TRIM(s)`
+ * Trims leading and trailing whitespace from the string `s`
+ */
 static int bif_trim(W_runtime *rt, int argc, W_value *argv) {
 	const char *s;
 	char o[256];
@@ -2199,6 +2285,10 @@ static int bif_trim(W_runtime *rt, int argc, W_value *argv) {
 	return w_return_string(rt, o);
 }
 
+/**
+ * ## `INSTR(s,f)`
+ * Searches for the string `f` in `s` and returns its index, or 0 if not found.
+ */
 static int bif_instr(W_runtime *rt, int argc, W_value *argv) {
 	const char *s, *f;
 	if(argc < 2)
@@ -2215,6 +2305,10 @@ static int bif_instr(W_runtime *rt, int argc, W_value *argv) {
 	return w_return_number(rt, 0);
 }
 
+/**
+ * ## `IIF(cond, tval, fval)`
+ * If `cond` is non-zero, returns `tval` otherwise returns `fval`.
+ */
 static int bif_iif(W_runtime *rt, int argc, W_value *argv) {
 	const char *s, *f;
 	if(argc < 3)
@@ -2236,6 +2330,7 @@ void w_init_stdlib() {
 	w_add_function("ASC", bif_asc);
 	w_add_function("CHR", bif_chr);
 	w_add_function("STR", bif_str);
+	w_add_function("NUM", bif_num);
 	w_add_function("LEN", bif_len);
 	w_add_function("UCASE", bif_ucase);
 	w_add_function("LCASE", bif_lcase);
