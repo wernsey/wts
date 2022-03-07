@@ -1638,7 +1638,7 @@ static int run(W_runtime *rt, w_ptr pc) {
 				if(rt->sp == 0)
 					return w_error("%u: stack underflow @d", find_line(rt, pc), __LINE__);
 				rt->sp--;
-				if(!w_val_as_number(rt, &stack[rt->sp]))
+				if(!w_as_number(rt, &stack[rt->sp]))
 					pc = operand;
 				break;
 
@@ -1679,8 +1679,8 @@ static int run(W_runtime *rt, w_ptr pc) {
 			{
 				w_int a, b, c;
 
-				b = w_val_as_number(rt, &stack[--rt->sp]);
-				a = w_val_as_number(rt, &stack[--rt->sp]);
+				b = w_as_number(rt, &stack[--rt->sp]);
+				a = w_as_number(rt, &stack[--rt->sp]);
 				switch(opcode) {
 					case I_ADD : c = a + b; break;
 					case I_SUB : c = a - b; break;
@@ -1705,7 +1705,7 @@ static int run(W_runtime *rt, w_ptr pc) {
 			case I_NOT :
 			{
 				w_int a;
-				a = !w_val_as_number(rt, &stack[--rt->sp]);
+				a = !w_as_number(rt, &stack[--rt->sp]);
 				stack[rt->sp].type = WV_NUM;
 				stack[rt->sp].v.n = a;
 				rt->sp++;
@@ -1716,8 +1716,8 @@ static int run(W_runtime *rt, w_ptr pc) {
 				char c[256];
 				size_t alen, blen, len;
 
-				b = w_val_as_string(rt, &stack[--rt->sp]);
-				a = w_val_as_string(rt, &stack[--rt->sp]);
+				b = w_as_string(rt, &stack[--rt->sp]);
+				a = w_as_string(rt, &stack[--rt->sp]);
 
 				alen = strlen(a);
 				blen = strlen(b);
@@ -1746,16 +1746,16 @@ static int run(W_runtime *rt, w_ptr pc) {
 				w_int c;
 				assert(rt->sp >= 2);
 				if(stack[rt->sp - 2].type == WV_NUM) {
-					w_int b = w_val_as_number(rt, &stack[--rt->sp]);
-					w_int a = w_val_as_number(rt, &stack[--rt->sp]);
+					w_int b = w_as_number(rt, &stack[--rt->sp]);
+					w_int a = w_as_number(rt, &stack[--rt->sp]);
 					switch(opcode) {
 						case I_CMPEQ : c = a == b; break;
 						case I_CMPLT : c = a < b; break;
 						case I_CMPLE : c = a <= b; break;
 					}
 				} else {
-					const char *b = w_val_as_string(rt, &stack[--rt->sp]);
-					const char *a = w_val_as_string(rt, &stack[--rt->sp]);
+					const char *b = w_as_string(rt, &stack[--rt->sp]);
+					const char *a = w_as_string(rt, &stack[--rt->sp]);
 					switch(opcode) {
 						case I_CMPEQ : c = !strcmp(a,b); break;
 						case I_CMPLT : c = strcmp(a,b) < 0; break;
@@ -1824,10 +1824,10 @@ int w_show_variables(W_runtime *rt, FILE *dest) {
 		W_value *val = &rt->variables[var->index];
 
 		if(val->type == WV_NUM) {
-			fprintf(dest, "%-16s = %d\n", vname, w_val_as_number(rt, val));
+			fprintf(dest, "%-16s = %d\n", vname, w_as_number(rt, val));
 		} else if(val->type == WV_STR) {
 			fprintf(dest, "%-16s = \"", vname);
-			out_string(w_val_as_string(rt, val), dest);
+			out_string(w_as_string(rt, val), dest);
 			fputs("\"\n", dest);
 		}
 
@@ -1836,7 +1836,11 @@ int w_show_variables(W_runtime *rt, FILE *dest) {
 	return 1;
 }
 
-const char *w_val_as_string(W_runtime *rt, W_value *val) {
+int w_is_string(W_value *val) {
+	return val->type == WV_STR;
+}
+
+const char *w_as_string(W_runtime *rt, W_value *val) {
 	if(val->type == WV_NUM) {
 		char buffer[32];
 		size_t len;
@@ -1853,13 +1857,22 @@ const char *w_val_as_string(W_runtime *rt, W_value *val) {
 	return CHAR_PTR(val->v.sp);
 }
 
-w_int w_val_as_number(W_runtime *rt, W_value *val) {
+int w_is_number(W_value *val) {
+	return val->type == WV_NUM;
+}
+
+w_int w_as_number(W_runtime *rt, W_value *val) {
 	if(val->type == WV_STR) {
 		val->type = WV_NUM;
 		val->v.n = atoi(CHAR_PTR(val->v.sp));
 	}
 	assert(val->type == WV_NUM);
 	return val->v.n;
+}
+
+int w_return_val(W_runtime *rt, W_value *val) {
+	rt->variables[0] = *val;
+	return 1;
 }
 
 int w_return_number(W_runtime *rt, w_int num) {
@@ -1885,7 +1898,7 @@ int w_return_string(W_runtime *rt, const char *str) {
 
 static int bif_error(W_runtime *rt, int argc, W_value *argv) {
 	if(argc)
-		return w_error("%u: %s", w_current_line(rt), w_val_as_string(rt, &argv[0]));
+		return w_error("%u: %s", w_current_line(rt), w_as_string(rt, &argv[0]));
 	return w_error("%u: ?", w_current_line(rt));
 }
 
@@ -1893,9 +1906,9 @@ static int bif_print(W_runtime *rt, int argc, W_value *argv) {
 	int i;
 	for(i = 0; i < argc; i++) {
 		if(argv[i].type == WV_NUM) {
-			printf("%d", w_val_as_number(rt, &argv[i]));
+			printf("%d", w_as_number(rt, &argv[i]));
 		} else if(argv[i].type == WV_STR) {
-			fputs(w_val_as_string(rt, &argv[i]), stdout);
+			fputs(w_as_string(rt, &argv[i]), stdout);
 		}
 	}
 	fputs("\n", stdout);
@@ -1907,7 +1920,7 @@ static int bif_input(W_runtime *rt, int argc, W_value *argv) {
 	size_t len;
 	const char *prompt = "INPUT> ";
 	if(argc > 0)
-		prompt = w_val_as_string(rt, &argv[0]);
+		prompt = w_as_string(rt, &argv[0]);
 	fputs(prompt, stdout);
 	fflush(stdout);
 	if(!fgets(buffer, sizeof buffer, stdin))
@@ -2042,7 +2055,7 @@ static int bif_min(W_runtime *rt, int argc, W_value *argv) {
 	int i;
 	w_int min = 0x7FFF, n;
 	for(i = 0; i < argc; i++) {
-		n = w_val_as_number(rt, &argv[i]);
+		n = w_as_number(rt, &argv[i]);
 		if(n < min)
 			min = n;
 	}
@@ -2053,7 +2066,7 @@ static int bif_max(W_runtime *rt, int argc, W_value *argv) {
 	int i;
 	w_int max = 0xFFFF, n;
 	for(i = 0; i < argc; i++) {
-		n = w_val_as_number(rt, &argv[i]);
+		n = w_as_number(rt, &argv[i]);
 		if(n > max)
 			max = n;
 	}
@@ -2064,7 +2077,7 @@ static int bif_asc(W_runtime *rt, int argc, W_value *argv) {
 	const char *s;
 	if(argc < 1)
 		return w_return_number(rt, 0);
-	s = w_val_as_string(rt, &argv[0]);
+	s = w_as_string(rt, &argv[0]);
 	return w_return_number(rt, s[0]);
 }
 
@@ -2072,7 +2085,15 @@ static int bif_chr(W_runtime *rt, int argc, W_value *argv) {
 	char s[2] = {0,0};
 	if(argc < 1)
 		return w_return_string(rt, "");
-	s[0] = w_val_as_number(rt, &argv[0]);
+	s[0] = w_as_number(rt, &argv[0]);
+	return w_return_string(rt, s);
+}
+
+static int bif_str(W_runtime *rt, int argc, W_value *argv) {
+	const char *s;
+	if(argc < 1)
+		return w_return_string(rt, "");
+	s = w_as_string(rt, &argv[0]);
 	return w_return_string(rt, s);
 }
 
@@ -2080,7 +2101,7 @@ static int bif_len(W_runtime *rt, int argc, W_value *argv) {
 	const char *s;
 	if(argc < 1)
 		return w_return_number(rt, 0);
-	s = w_val_as_string(rt, &argv[0]);
+	s = w_as_string(rt, &argv[0]);
 	return w_return_number(rt, strlen(s));
 }
 
@@ -2090,7 +2111,7 @@ static int bif_ucase(W_runtime *rt, int argc, W_value *argv) {
 	int i;
 	if(argc < 1)
 		return w_return_string(rt, "");
-	s = w_val_as_string(rt, &argv[0]);
+	s = w_as_string(rt, &argv[0]);
 	for(i = 0; s[i] && i < 255; i++)
 		o[i] = toupper(s[i]);
 	o[i]='\0';
@@ -2103,7 +2124,7 @@ static int bif_lcase(W_runtime *rt, int argc, W_value *argv) {
 	int i;
 	if(argc < 1)
 		return w_return_string(rt, "");
-	s = w_val_as_string(rt, &argv[0]);
+	s = w_as_string(rt, &argv[0]);
 	for(i = 0; s[i] && i < 255; i++)
 		o[i] = tolower(s[i]);
 	o[i]='\0';
@@ -2116,8 +2137,8 @@ static int bif_left(W_runtime *rt, int argc, W_value *argv) {
 	int i, n;
 	if(argc < 2)
 		return w_error("%u: bad parameters to LEFT()", w_current_line(rt));
-	s = w_val_as_string(rt, &argv[0]);
-	n = w_val_as_number(rt, &argv[1]);
+	s = w_as_string(rt, &argv[0]);
+	n = w_as_number(rt, &argv[1]);
 	if(n < 0)
 		return w_error("%u: bad parameters to LEFT()", w_current_line(rt));
 	if(n > 256) n = 256;
@@ -2133,8 +2154,8 @@ static int bif_right(W_runtime *rt, int argc, W_value *argv) {
 	size_t len;
 	if(argc < 2)
 		return w_error("%u: bad parameters to RIGHT()", w_current_line(rt));
-	s = w_val_as_string(rt, &argv[0]);
-	n = w_val_as_number(rt, &argv[1]);
+	s = w_as_string(rt, &argv[0]);
+	n = w_as_number(rt, &argv[1]);
 	if(n < 0)
 		return w_error("%u: bad parameters to RIGHT()", w_current_line(rt));
 	len = strlen(s);
@@ -2150,9 +2171,9 @@ static int bif_mid(W_runtime *rt, int argc, W_value *argv) {
 	int i = 0;
 	if(argc < 3)
 		return w_error("%u: bad parameters to MID()", w_current_line(rt));
-	s = w_val_as_string(rt, &argv[0]);
-	m = w_val_as_number(rt, &argv[1]) - 1;
-	n = w_val_as_number(rt, &argv[2]);
+	s = w_as_string(rt, &argv[0]);
+	m = w_as_number(rt, &argv[1]) - 1;
+	n = w_as_number(rt, &argv[2]);
 	if(n < 0 || m < 0)
 		return w_error("%u: bad parameters to MID()", w_current_line(rt));
 	while(m < n && s[m] && i < 255)
@@ -2167,7 +2188,7 @@ static int bif_trim(W_runtime *rt, int argc, W_value *argv) {
 	int i = 0;
 	if(argc < 1)
 		w_return_string(rt, "");
-	s = w_val_as_string(rt, &argv[0]);
+	s = w_as_string(rt, &argv[0]);
 
 	while(s[0] && strchr(" \t\r\n",s[0])) s++;
 
@@ -2182,12 +2203,27 @@ static int bif_instr(W_runtime *rt, int argc, W_value *argv) {
 	const char *s, *f;
 	if(argc < 2)
 		w_return_number(rt, 0);
-	s = w_val_as_string(rt, &argv[0]);
-	f = w_val_as_string(rt, &argv[1]);
+
+	if(!w_is_string(&argv[0]) || !w_is_string(&argv[1]))
+		return w_error("%u: INSTR() expects two string arguments", w_current_line(rt));
+
+	s = w_as_string(rt, &argv[0]);
+	f = w_as_string(rt, &argv[1]);
 	f = (const char *)strstr(s, f);
 	if(f)
 		return w_return_number(rt, (f - s) + 1);
 	return w_return_number(rt, 0);
+}
+
+static int bif_iif(W_runtime *rt, int argc, W_value *argv) {
+	const char *s, *f;
+	if(argc < 3)
+		return w_error("%u: IIF() expects three arguments", w_current_line(rt));
+
+	if(w_as_number(rt, &argv[0]))
+		return w_return_val(rt, &argv[1]);
+	else
+		return w_return_val(rt, &argv[2]);
 }
 
 void w_init_stdlib() {
@@ -2199,6 +2235,7 @@ void w_init_stdlib() {
 	w_add_function("MAX", bif_max);
 	w_add_function("ASC", bif_asc);
 	w_add_function("CHR", bif_chr);
+	w_add_function("STR", bif_str);
 	w_add_function("LEN", bif_len);
 	w_add_function("UCASE", bif_ucase);
 	w_add_function("LCASE", bif_lcase);
@@ -2207,4 +2244,5 @@ void w_init_stdlib() {
 	w_add_function("MID", bif_mid);
 	w_add_function("TRIM", bif_trim);
 	w_add_function("INSTR", bif_instr);
+	w_add_function("IIF", bif_iif);
 }

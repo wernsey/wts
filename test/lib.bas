@@ -16,6 +16,9 @@ print '"', trim("  to be trimmed\t  "), '"'
 
 print instr(X, "Wor"), ' ', instr(X, "War")
 
+print iif(1, "right", "wrong")
+print iif(0, "wrong", 1234)
+
 print "fin"
 
 #print undefed('x')
