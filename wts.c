@@ -1895,8 +1895,12 @@ static int run(W_runtime *rt, w_ptr pc) {
 					}
 				} else {
 					const char *a, *b;
-					b = w_as_string(rt, &stack[--rt->sp]);
-					a = w_as_string(rt, &stack[--rt->sp]);
+					b = w_as_string(rt, &stack[rt->sp-1]);
+					a = w_as_string(rt, &stack[rt->sp-2]);
+					/* get `b` again in case the w_as_string() above triggered
+						a GC that moved it */
+					b = w_as_string(rt, &stack[rt->sp-1]);
+					rt->sp -= 2;
 					switch(opcode) {
 						case I_CMPEQ : c = !strcmp(a,b); break;
 						case I_CMPLT : c = strcmp(a,b) < 0; break;
@@ -1923,7 +1927,7 @@ int w_execute(W_runtime *rt) {
 int w_gosub(W_runtime *rt, const char *sub) {
 	w_ptr dest = 0xFFFF, a;
 	W_meta_header *metahdr = (W_meta_header *)rt->meta;
-	assert(rt->ncode > 0 && rt->code[rt->ncode-1] == I_END);
+	assert(rt->ncode > 0 && rt->code[rt->ncode-2] == I_END);
 
 	a = metahdr->labels;
 	while(a) {
@@ -1944,7 +1948,7 @@ int w_gosub(W_runtime *rt, const char *sub) {
 	will be an I_END) onto the stack, so that if a RETURN is encountered
 	it will just end gracefully. */
 	rt->stack[0].type = WV_PTR;
-	rt->stack[0].v.n = rt->ncode-1;
+	rt->stack[0].v.n = rt->ncode-2;
 	rt->sp = 1;
 
 	return run(rt, dest);
