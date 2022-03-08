@@ -69,8 +69,6 @@ int w_add_function(const char *name, W_function fun) {
 
 #define REAL_ADDR(area,ptr) ((void*)&area[ptr])
 
-static w_ptr next_instruction(unsigned char *code, w_ptr addr);
-
 static void default_error_fun(const char *e) {
 	fprintf(stderr, "error: %s\n", e);
 }
@@ -1012,15 +1010,6 @@ int w_compile_file(W_bytecode *bc, FILE *file) {
 	return compile_pass(bc, reader);
 }
 
-static w_ptr next_instruction(unsigned char *code, w_ptr addr) {
-	w_uint opcode;
-	assert(!(addr & 0x01));
-	opcode = WORD_DEREF(code, addr);
-	if(opcode & WORD_OPERAND)
-		return addr + 4;
-	return addr + 2;
-}
-
 static void out_string(const char *s, FILE *f) {
 	while(*s) {
 		switch(*s) {
@@ -1773,7 +1762,7 @@ static int run(W_runtime *rt, w_ptr pc) {
 
 			case I_JZ :
 				if(rt->sp == 0)
-					return w_error("%u: stack underflow @d", find_line(rt, pc), __LINE__);
+					return w_error("%u: stack underflow @%d", find_line(rt, pc), __LINE__);
 				rt->sp--;
 				if(!w_as_number(rt, &stack[rt->sp]))
 					pc = operand;
@@ -2343,7 +2332,6 @@ static int bif_instr(W_runtime *rt, int argc, W_value *argv) {
  * If `cond` is non-zero, returns `tval` otherwise returns `fval`.
  */
 static int bif_iif(W_runtime *rt, int argc, W_value *argv) {
-	const char *s, *f;
 	if(argc < 3)
 		return w_error("%u: IIF() expects three arguments", w_current_line(rt));
 
