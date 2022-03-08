@@ -1521,6 +1521,9 @@ static unsigned int garbage_collect(W_runtime *rt) {
 		if(rt->variables[i].type == WV_STR) {
 			obj = REAL_ADDR(rt->ram, rt->variables[i].v.sp);
 			obj->mark = 0xFFFF;
+#if DEBUG_GC
+			printf("Marked [%d]: %04X => %04X\n", i, rt->variables[i].v.sp, obj->mark);
+#endif
 		}
 	}
 	gc_debug_strings(rt);
@@ -1536,6 +1539,9 @@ static unsigned int garbage_collect(W_runtime *rt) {
 		if(obj->mark) {
 			obj->mark = bump;
 			bump += obj->size;
+#if DEBUG_GC
+			printf("Computed: %04X => %04X (%d)\n", addr, obj->mark, obj->size);
+#endif
 		}
 		addr += obj->size;
 	}
@@ -1550,7 +1556,7 @@ static unsigned int garbage_collect(W_runtime *rt) {
 			obj = REAL_ADDR(rt->ram, rt->variables[i].v.sp);
 			assert(obj->mark);
 #if DEBUG_GC
-			printf("Updating: %04X => %04X\n", rt->variables[i].v.sp, obj->mark);
+			printf("Updating [%d]: %04X => %04X\n", i, rt->variables[i].v.sp, obj->mark);
 #endif
 			rt->variables[i].v.sp = obj->mark;
 		}
@@ -1600,10 +1606,11 @@ static w_ptr rt_alloc(W_runtime *rt, w_uint size) {
 		unsigned int bytes = garbage_collect(rt);
 #if DEBUG_GC
 		printf("*** Garbage collected %u bytes\n", bytes);
+		fflush(stdout);
 #else
 		(void)bytes;
-#endif	
-		if(rt->bump + tsize > MAX_RAM) 
+#endif
+		if(rt->bump + tsize > MAX_RAM)
 			return w_error("insufficient runtime memory");
 	}
 	addr = rt->bump;
@@ -1681,7 +1688,7 @@ static int run(W_runtime *rt, w_ptr pc) {
 	unsigned char *code = rt->code;
 
 	w_ptr done = 0;
-	
+
 	w_uint ctr = 0;
 
 	assert(rt->ncode > 0);
@@ -1714,9 +1721,13 @@ static int run(W_runtime *rt, w_ptr pc) {
 
 				if(rt->sp == MAX_STACK)
 					return w_error("%u: stack overflow @%d", find_line(rt, pc), __LINE__);
+
+				/* Note to self: Always do the `type = WV_STR` _after_ the
+					rt_alloc() call, otherwise you might end up treating numbers
+					as strings if the GC gets invoked... */
+				stack[rt->sp].v.sp = rt_alloc(rt, str_head->len + 1);
 				stack[rt->sp].type = WV_STR;
 
-				stack[rt->sp].v.sp = rt_alloc(rt, str_head->len + 1);
 				if(!stack[rt->sp].v.sp) return 0;
 
 				strcpy(CHAR_PTR(stack[rt->sp].v.sp), str);
@@ -1841,13 +1852,13 @@ static int run(W_runtime *rt, w_ptr pc) {
 				const char *a, *b;
 				char c[256];
 				size_t alen, blen, len;
-				
+
 				b = w_as_string(rt, &stack[rt->sp-1]);
-				a = w_as_string(rt, &stack[rt->sp-2]); 
+				a = w_as_string(rt, &stack[rt->sp-2]);
 				/* If the line above triggered a garbage collection, `b` might point somewhere invalid, so get `b` again */
-				b = w_as_string(rt, &stack[rt->sp-1]); 
+				b = w_as_string(rt, &stack[rt->sp-1]);
 				rt->sp -= 2;
-				
+
 				alen = strlen(a);
 				blen = strlen(b);
 				len = alen + blen;
@@ -1860,8 +1871,8 @@ static int run(W_runtime *rt, w_ptr pc) {
 				c[len] = '\0';
 				assert(strlen(c) == len);
 
-				stack[rt->sp].type = WV_STR;
 				stack[rt->sp].v.sp = rt_alloc(rt, len + 1);
+				stack[rt->sp].type = WV_STR;
 				if(!stack[rt->sp].v.sp) return 0;
 				strcpy(CHAR_PTR(stack[rt->sp].v.sp), c);
 
@@ -1979,9 +1990,9 @@ const char *w_as_string(W_runtime *rt, W_value *val) {
 #else
 		len = snprintf(buffer, sizeof buffer, "%d", val->v.n);
 #endif
-		val->type = WV_STR;
 		val->v.sp = rt_alloc(rt, len + 1);
 		strncpy(CHAR_PTR(val->v.sp), buffer, len+1);
+		val->type = WV_STR;
 	}
 	assert(val->type == WV_STR);
 	return CHAR_PTR(val->v.sp);
@@ -2012,8 +2023,8 @@ int w_return_number(W_runtime *rt, w_int num) {
 }
 
 int w_return_stringl(W_runtime *rt, const char *str, size_t len) {
-	rt->variables[0].type = WV_STR;
 	rt->variables[0].v.sp = rt_alloc(rt, len + 1);
+	rt->variables[0].type = WV_STR;
 	if(!rt->variables[0].v.sp)
 		return 0;
 
