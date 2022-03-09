@@ -1916,7 +1916,7 @@ int w_execute(W_runtime *rt) {
 int w_gosub(W_runtime *rt, const char *sub) {
 	w_ptr dest = 0xFFFF, a;
 	W_meta_header *metahdr = (W_meta_header *)rt->meta;
-	assert(rt->ncode > 0 && rt->code[rt->ncode-2] == I_END);
+	assert(rt->ncode > 0 && *((w_uint*)&rt->code[rt->ncode-2]) == I_END);
 
 	a = metahdr->labels;
 	while(a) {
