@@ -20,11 +20,11 @@ CFLAGS += -O0 -g
 LDFLAGS +=
 else
 # Release mode
-CFLAGS += -O2 -DNDEBUG
+CFLAGS +=-O2 -DNDEBUG
 LDFLAGS += -s
 endif
 
-all: $(EXECUTABLE) $(DEMO)
+all: $(EXECUTABLE) docs
 
 debug:
 	make BUILD=debug
@@ -39,16 +39,16 @@ wts.o: wts.c wts.h
 main.o: main.c getopt.h wts.h
 getopt.o: getopt.c
 
-
 docs: docs.md.html
 
 docs.md.html : wts.h wts.c
-	echo '<meta charset="utf-8">' > $@
-	awk '/\/\*\*/{sub(/\/\*\*[[:space:]]*/,"");incomment=1} incomment && /\*\//{incomment=0;sub(/\*\/.*/,"");print} incomment && /^[[:space:]]*\*/{sub(/^[[:space:]]*\*[[:space:]]?/,""); print}' $^ >> $@
-	echo '<!-- Markdeep: --><style class="fallback">body{visibility:hidden;white-space:pre;font-family:monospace}</style>' >> $@
-	echo '<script>markdeepOptions={tocStyle:"auto"};</script>' >> $@
-	echo '<script src="https://morgan3d.github.io/markdeep/latest/markdeep.min.js" charset="utf-8"></script>' >> $@
-	echo '<script>window.alreadyProcessedMarkdeep||(document.body.style.visibility="visible")</script>' >> $@
+	@echo Generating docs...
+	@echo '<meta charset="utf-8">' > $@
+	@awk '/\/\*\*/{sub(/\/\*\*[[:space:]]*/,"");incomment=1} incomment && /\*\//{incomment=0;sub(/\*\/.*/,"");print} incomment && /^[[:space:]]*\*/{sub(/^[[:space:]]*\*[[:space:]]?/,""); print}' $^ >> $@
+	@echo '<!-- Markdeep: --><style class="fallback">body{visibility:hidden;white-space:pre;font-family:monospace}</style>' >> $@
+	@echo '<script>markdeepOptions={tocStyle:"auto"};</script>' >> $@
+	@echo '<script src="https://morgan3d.github.io/markdeep/latest/markdeep.min.js" charset="utf-8"></script>' >> $@
+	@echo '<script>window.alreadyProcessedMarkdeep||(document.body.style.visibility="visible")</script>' >> $@
 
 .PHONY : clean deps
 

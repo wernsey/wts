@@ -1,7 +1,10 @@
 *.o
 
+wts
 *.exe
 *.out
+
+docs.md.html
 
 *.old
 *.bak

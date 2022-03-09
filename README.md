@@ -1,46 +1,82 @@
-# WTS - What The Script!?
+** WTS - What The Script!? **
 
 A very simple scripting language for simple/old computers.
 
-## TODO
+# Compiling
 
-Maybe `w_debug_info` should be removed and line number information always added.
+The core of the interpreter is in `wts.c` with the API defined in `wts.h`.
 
-API functions that rely on `FILE*` arguments should be reconsidered so that it could be used where filesystems are unavailable:
+`main.c` is a program that embeds the interpreter so that it can be run
+from the command-line.  It also demonstrates the features of the API
+and serves as a test program for all the features.
 
-* Functions like `w_show_info()` and `w_show_variables()` shouldn't take a `FILE*` as argument, but rather a _output function_ and `void *` so that you can have more control over where the output goes.
-* Likewise, `w_compile_file()` could be supplemented by a function that takes a _input function_ and `void*` to have more control over where the input comes from.
-* Ditto for `w_save_bytecode()` and `w_load_bytecode()`, although those two require `fwrite()` and `fread()` equivalents.
+The program is written to be portable, so it should be sufficient to
+copy these files into your project and compile them with your C compiler
+of choice.
 
-## Documentation
+The default `Makefile` can build with either GCC or clang.
 
-Run this Awk command to get a Markdown file:
+Makefiles are provided for some other specific platforms, as described
+below.
 
-```
-$ awk '/\/\*\*/{sub(/\/\*\*[[:space:]]*/,"");incomment=1} incomment && /\*\//{incomment=0;sub(/\*\/.*/,"");print} incomment && /^[[:space:]]*\*/{sub(/^[[:space:]]*\*[[:space:]]?/,""); print}' wts.h wts.c > docs.md
-```
+## MS-DOS
 
-Then you can add [Markdeep][markdeep] support by adding the following to the bottom of `docs.md` and saving the result as `docs.md.html`
+`MAKEFILE.TCC` for Borland Turbo C (v2.01).
 
-```
-<!-- Markdeep: --><style class="fallback">body{visibility:hidden;white-space:pre;font-family:monospace}</style><script src="markdeep.min.js" charset="utf-8"></script><script src="https://morgan3d.github.io/markdeep/latest/markdeep.min.js" charset="utf-8"></script><script>window.alreadyProcessedMarkdeep||(document.body.style.visibility="visible")</script>
-```
+At the top of the makefile, set the `tc_path` variable to where Turbo
+C is installed. You can then use the command `make -fMAKEFILE.TCC`
+to compile it (_note there's no space after the `-f`_).
 
-Or you can do it all in these lines:
+I've only used it under [DOSBox][].
 
-```
-echo '<meta charset="utf-8">' > docs.md.html
-awk '/\/\*\*/{sub(/\/\*\*[[:space:]]*/,"");incomment=1} incomment && /\*\//{incomment=0;sub(/\*\/.*/,"");print} incomment && /^[[:space:]]*\*/{sub(/^[[:space:]]*\*[[:space:]]?/,""); print}' wts.h wts.c >> docs.md.html
-echo '<!-- Markdeep: --><style class="fallback">body{visibility:hidden;white-space:pre;font-family:monospace}</style>
-<script>markdeepOptions={tocStyle:"auto"};</script>
-<script src="https://morgan3d.github.io/markdeep/latest/markdeep.min.js" charset="utf-8"></script>
-<script>window.alreadyProcessedMarkdeep||(document.body.style.visibility="visible")</script>' >> docs.md.html
-```
+[DOSBox]: http://www.dosbox.com
 
-[markdeep]: https://casual-effects.com/markdeep/
+## Amiga
 
-## See Also
+`makefile.azc` is for building on Aztec C (5.0a) on an Amiga 500.
 
-* [Sneklang](https://sneklang.org/) - _Python-inspired language for embedded systems_ which is a more ambitious project than WTS.
-* [C Portability Lessons from Weird Machines](https://begriffs.com/posts/2018-11-15-c-portability.html) talks about some of the issues I encountered with the 68000 when I tried to port it to Amiga.
+Use the command line `make -f makefile.azc` to buid it.
+
+I followed this video's instructions to get an emulated
+Amiga 500 environment configured for developing with Aztec C
+<https://youtu.be/UwKPB9Kz9rE>
+
+# TODO
+
+Maybe `w_debug_info` could be removed and line number information always
+added. WTS currently allows you to omit it because the line numbers add
+quite a bit of overhead to the compiled bytecode.
+
+API functions that rely on `FILE*` arguments should be reconsidered so
+that it could be used where filesystems are unavailable:
+
+* Functions like `w_show_info()` and `w_show_variables()` shouldn't
+  take a `FILE*` as argument, but rather an _output function_ and `void *`
+  so that you can have more control over where the output goes.
+* Likewise, `w_compile_file()` could be supplemented by a function that
+  takes a _input function_ and `void*` to have more control over where
+  the input comes from.
+* Ditto for `w_save_bytecode()` and `w_load_bytecode()`, although those
+  two require `fwrite()` and `fread()` equivalents.
+
+# Documentation
+
+The default makefile has a `docs` target. Run `make docs` to generate
+`docs.md.html`.
+
+The makefile uses Awk to extract comments formatted like `/** comment */`
+from the source code, and then adds [Markdeep][] tags to the end of the
+file which will format the document when viewed in a browser.
+
+[Markdeep]: https://casual-effects.com/markdeep/
+
+# See Also
+
+* [Sneklang](https://sneklang.org/) - _Python-inspired language for
+embedded systems_ which is a more ambitious project than WTS.
+* [C Portability Lessons from Weird Machines][weird-machines] talks
+about some of the issues I encountered with the 68000 when I tried to
+port it to Amiga.
+
+[weird-machines]: https://begriffs.com/posts/2018-11-15-c-portability.html
 
