@@ -885,6 +885,7 @@ static w_uint decode(unsigned char *code, w_ptr *pc, w_uint *operand) {
 
 static int fix_gotos(W_bytecode *bc) {
 	w_ptr p = 0, a;
+	w_uint opcode, operand = 0, addr;
 
 	const W_bytecode_header *hdr = REAL_ADDR(bc->rom, 0);
 	unsigned char *code = REAL_ADDR(bc->rom, hdr->code_offset);
@@ -892,7 +893,6 @@ static int fix_gotos(W_bytecode *bc) {
 	W_meta_header *metahdr = REAL_ADDR(bc->rom, hdr->meta_offset);
 
 	while(p < hdr->code_size) {
-		w_uint opcode, operand, addr;
 		addr = p;
 		opcode = decode(code, &p, &operand);
 		if(opcode == I_GOTO || opcode == I_GOSUB) {
@@ -1026,6 +1026,7 @@ static void out_string(const char *s, FILE *f) {
 
 static void dump_bytecode(const W_bytecode *bc, FILE *dest) {
 	w_ptr p = 0, a;
+	w_uint opcode, operand = 0;
 
 	const W_bytecode_header *hdr = REAL_ADDR(bc->rom, 0);
 	unsigned char *code = REAL_ADDR(bc->rom, hdr->code_offset);
@@ -1033,7 +1034,6 @@ static void dump_bytecode(const W_bytecode *bc, FILE *dest) {
 	W_meta_header *metahdr = REAL_ADDR(bc->rom, hdr->meta_offset);
 
 	while(p < hdr->code_size) {
-		w_uint opcode, operand;
 		fprintf(dest, "  %04X ", p);
 		opcode = decode(code, &p, &operand);
 		switch(opcode) {
@@ -1670,6 +1670,7 @@ int w_init_runtime(W_runtime *rt, W_bytecode *bc) {
 }
 
 static int run(W_runtime *rt, w_ptr pc) {
+	w_uint opcode, operand = 0;
 
 	W_value *var;
 	W_value *stack = rt->stack;
@@ -1683,8 +1684,6 @@ static int run(W_runtime *rt, w_ptr pc) {
 	assert(rt->ncode > 0);
 
 	while(pc < rt->ncode && !done) {
-
-		w_uint opcode, operand;
 		opcode = decode(code, &pc, &operand);
 
 		rt->pc = pc;
@@ -1823,6 +1822,7 @@ static int run(W_runtime *rt, w_ptr pc) {
 						break;
 					case I_AND : c = a && b; break;
 					case I_OR : c = a || b; break;
+					default: c = 0; break;
 				}
 				stack[rt->sp].type = WV_NUM;
 				stack[rt->sp].v.n = c;
@@ -1855,8 +1855,8 @@ static int run(W_runtime *rt, w_ptr pc) {
 				if(len >= sizeof(c))
 					return w_error("%u: result of concatenation too long", find_line(rt, pc));
 
-				strncpy(c, a, alen);
-				strncpy(c + alen, b, blen);
+				memcpy(c, a, alen);
+				memcpy(c + alen, b, blen);
 				c[len] = '\0';
 				assert(strlen(c) == len);
 
@@ -2259,7 +2259,7 @@ static int bif_right(W_runtime *rt, int argc, W_value *argv) {
 	if(n < 0)
 		return w_error("%u: bad parameters to RIGHT()", w_current_line(rt));
 	len = strlen(s);
-	if(n < len)
+	if(n < (w_int)len)
 		s = s + len - n;
 	return w_return_string(rt, s);
 }
