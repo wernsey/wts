@@ -8,6 +8,8 @@ docs.md.html
 
 *.old
 *.bak
+*.tmp
+out.*
 
 *.OBJ
 *.MAP

@@ -20,9 +20,10 @@ around for a while longer, given its complexity */
 #  define DEBUG_GC 0
 #endif
 
-/* Size of the buffer that will hold string constants and
+/* Maximum size of strings that the interpreter can handle,
+as well as the size of the buffer that will hold string constants and
 identifiers during parsing */
-#define LEXEME_SIZE	256
+#define STRING_SIZE 256
 
 /* Version number written to the bytecode file */
 #define FILE_VERSION 1
@@ -59,6 +60,7 @@ static w_uint num_functions = 0;
 
 int w_add_function(const char *name, W_function fun) {
 	struct function *f;
+	assert(num_functions < MAX_FUNCTIONS);
 	if(num_functions == MAX_FUNCTIONS)
 		return 0;
 	f = &functions[num_functions++];
@@ -236,7 +238,7 @@ typedef struct parser {
 
 	w_uint line, prev_line, emit_line;
 
-	char lexemes[2][LEXEME_SIZE + 1];
+	char lexemes[2][STRING_SIZE + 1];
 	int clexeme;
 
 	char *lexeme;
@@ -471,7 +473,7 @@ static int get_token(Parser *parser) {
 	} else if(isdigit(c)) {
 		parser->lpos = 0;
 		while(isdigit(c)) {
-			if(parser->lpos >= LEXEME_SIZE) {
+			if(parser->lpos >= STRING_SIZE) {
 				w_error("%u: token too big", parser->line);
 				return TT_ERROR;
 			}
@@ -485,7 +487,7 @@ static int get_token(Parser *parser) {
 		struct Keyword key, *kw;
 		parser->lpos = 0;
 		while(isalnum(c) || c == '$') {
-			if(parser->lpos >= LEXEME_SIZE) {
+			if(parser->lpos >= STRING_SIZE) {
 				w_error("%u: token too big", parser->line);
 				return TT_ERROR;
 			}
@@ -515,7 +517,7 @@ static int get_token(Parser *parser) {
 				w_error("%u: unterminated string constant", parser->line);
 				return TT_ERROR;
 			}
-			if(parser->lpos >= LEXEME_SIZE) {
+			if(parser->lpos >= STRING_SIZE) {
 				w_error("%u: token too big", parser->line);
 				return TT_ERROR;
 			}
@@ -1839,7 +1841,7 @@ static int run(W_runtime *rt, w_ptr pc) {
 			case I_CAT :
 			{
 				const char *a, *b;
-				char c[256];
+				char c[STRING_SIZE];
 				size_t alen, blen, len;
 
 				b = w_as_string(rt, &stack[rt->sp-1]);
@@ -2016,12 +2018,14 @@ int w_return_number(W_runtime *rt, w_int num) {
 }
 
 int w_return_stringl(W_runtime *rt, const char *str, size_t len) {
+	char *dest;
 	rt->variables[0].v.sp = rt_alloc(rt, len + 1);
 	rt->variables[0].type = WV_STR;
 	if(!rt->variables[0].v.sp)
 		return 0;
-
-	strcpy(REAL_ADDR(rt->ram, rt->variables[0].v.sp + sizeof(struct HeapObj)), str);
+	dest = REAL_ADDR(rt->ram, rt->variables[0].v.sp + sizeof(struct HeapObj));
+	strcpy(dest, str);
+	dest[len] = '\0';
 
 	return 1;
 }
@@ -2341,6 +2345,199 @@ static int bif_iif(W_runtime *rt, int argc, W_value *argv) {
 		return w_return_val(rt, &argv[2]);
 }
 
+/**
+ * ## List Functions
+ *
+ * WTS has some functions to manipulate strings representing lists of items.
+ *
+ * Examples of lists:
+ *
+ * * `''` - an empty list. A list with 0 items.
+ * * `'a'` - a list with a single items, `'a'`.
+ * * `'a;b'` - a list with two items, `'a'` and `'b'`.
+ * * `'a;b;'` - also a list with two items, `'a'` and `'b'`.
+ *   The empty string after the last `;` is not considered to be an item.
+ * * `' a ; b ; c '` - a list with three items, `'a'`, `'b'` and `'c'`.
+ *   Whitespace characters around the items are trimmed.
+ * * `'a;;b'` - a list with three items, `'a'`, an empty item `''` and `'b'`.
+ * * `'a; ;b'` - a list with three items, `'a'`, an empty item `''` and `'b'`.
+ * * `';'` - a list with one item, a blank string `''`.
+ *   The empty string before the `;` is considered to be an item, but
+ *   the empty string after the `;` is _not_ considered to be an item.
+ * * `'a;'` - a list with one item, `'a'`.
+ *   The empty string after the `;` is not considered to be an item.
+ * * `'a; '` - a list with two items, `'a'` and  `''`.
+ *   The space character after the `;` _is_ considered to be an item, but is trimmed.
+ */
+
+#define LIST_DELIM ';'
+
+/**
+ * ### `LLEN(list)`
+ * Computes the length of a list. Returns the number of items in a list.
+ */
+static int bif_llen(W_runtime *rt, int argc, W_value *argv) {
+	w_uint ctr = 0;
+	const char *str;
+	if(argc != 1 || !w_is_string(&argv[0]))
+		return w_error("%u: LLEN() expects a string argument", w_current_line(rt));
+	str = w_as_string(rt, &argv[0]);
+	for(;;) {
+		if(!str[0]) break;
+		while(str[0] && str[0] != LIST_DELIM) str++;
+		ctr++;
+		if(str[0] == LIST_DELIM)
+			str++;
+	}
+	return w_return_number(rt, ctr);
+}
+
+/**
+ * ### `LGET(list, n)`
+ * Gets the `n`'th item in a list.
+ * The first item is at 1, the last item is at `LLEN(list)`
+ */
+static int bif_lget(W_runtime *rt, int argc, W_value *argv) {
+	w_uint ctr = 0;
+	w_int n;
+	const char *str, *start, *end;
+	if(argc != 2 || !w_is_string(&argv[0]) || !w_is_number(&argv[1]))
+		return w_error("%u: LGET() expects a string and a number argument", w_current_line(rt));
+	str = w_as_string(rt, &argv[0]);
+	n = w_as_number(rt, &argv[1]);
+	if(n <= 0)
+		return w_return_stringl(rt, "", 0);
+	for(;;) {
+		if(!str[0]) break;
+		start = str;
+		while(str[0] && str[0] != LIST_DELIM) str++;
+		end = str;
+		while(start < end && isspace(start[0])) start++;
+		while(end - 1 > start && isspace(end[-1])) end--;
+		ctr++;
+		if(ctr == n)
+			return w_return_stringl(rt, start, end - start);
+		if(str[0] == LIST_DELIM)
+			str++;
+	}
+	return w_return_stringl(rt, "", 0);
+}
+
+/**
+ * ### `LADD(list, item)`
+ * Adds an `item` to the end of a list.
+ */
+static int bif_ladd(W_runtime *rt, int argc, W_value *argv) {
+	const char *str, *elem;
+	char buffer[STRING_SIZE];
+	size_t alen, blen, len;
+
+	if(argc != 2 || !w_is_string(&argv[0]))
+		return w_error("%u: LADD() expects a string and an item as arguments", w_current_line(rt));
+	elem = w_as_string(rt, &argv[1]); /* do argv[1] first because it may trigger a GC */
+	str = w_as_string(rt, &argv[0]);
+
+	while(isspace(elem[0])) elem++;
+
+	if(!str[0])
+		return w_return_string(rt, elem);
+
+	alen = strlen(str);
+	blen = strlen(elem);
+
+	if(alen > 0 && str[alen - 1] == ';')
+		alen--;
+
+	while(blen > 0 && isspace(elem[blen - 1]))
+		blen--;
+
+	if(blen == 0) {
+		elem = ";";
+		blen = 1;
+	}
+
+	len = alen + blen + 1;
+	if(len >= sizeof(buffer))
+		return w_error("%u: LADD() result is too long", w_current_line(rt));
+
+	memcpy(buffer, str, alen);
+	memcpy(buffer + alen, ";", 1);
+	memcpy(buffer + alen + 1, elem, blen);
+
+	return w_return_stringl(rt, buffer, len);
+}
+
+/**
+ * ### `LDEL(list, n)`
+ * Deletes the `n`'th item in a list.
+ * The first item is 1, the last item is at `LLEN(list)`
+ */
+static int bif_ldel(W_runtime *rt, int argc, W_value *argv) {
+	w_uint ctr = 0, len;
+	w_int n;
+	const char *list, *str, *start;
+	char buffer[STRING_SIZE];
+	if(argc != 2 || !w_is_string(&argv[0]) || !w_is_number(&argv[1]))
+		return w_error("%u: LDEL() expects a string and a number argument", w_current_line(rt));
+	list = w_as_string(rt, &argv[0]);
+	n = w_as_number(rt, &argv[1]);
+	if(n <= 0)
+		return w_return_val(rt, &argv[0]);
+	for(str = list;;) {
+		if(!str[0]) break;
+		start = str;
+		while(str[0] && str[0] != LIST_DELIM) str++;
+		ctr++;
+		if(ctr == n) {
+			len = start - list;
+			memcpy(buffer, list, len);
+			strcpy(buffer + len, str + 1);
+			assert(strlen(buffer) < STRING_SIZE);
+			return w_return_string(rt, buffer);
+		}
+		if(str[0] == LIST_DELIM)
+			str++;
+	}
+	return w_return_val(rt, &argv[0]);
+}
+
+/**
+ * ### `LHEAD(list)`
+ * Returns the first item (the _head_) of a list.
+ */
+static int bif_lhead(W_runtime *rt, int argc, W_value *argv) {
+	const char *str, *start, *end;
+	if(argc != 1 || !w_is_string(&argv[0]))
+		return w_error("%u: LHEAD() expects a string argument", w_current_line(rt));
+	str = w_as_string(rt, &argv[0]);
+	if(!str[0])
+		return w_return_stringl(rt, "", 0);
+
+	start = str;
+	while(str[0] && str[0] != LIST_DELIM) str++;
+	end = str;
+	while(start < end && isspace(start[0])) start++;
+	while(end - 1 > start && isspace(end[-1])) end--;
+	return w_return_stringl(rt, start, end-start);
+}
+
+/**
+ * ### `LTAIL(list)`
+ * Returns the remaining items of a list after the head has been removed (the _tail_).
+ */
+static int bif_ltail(W_runtime *rt, int argc, W_value *argv) {
+	const char *str;
+	if(argc != 1 || !w_is_string(&argv[0]))
+		return w_error("%u: LTAIL() expects a string argument", w_current_line(rt));
+	str = w_as_string(rt, &argv[0]);
+	if(!str[0])
+		return w_return_stringl(rt, "", 0);
+	while(str[0] && str[0] != LIST_DELIM) str++;
+	if(str[0] == LIST_DELIM)
+		str++;
+	return w_return_string(rt, str);
+}
+
 void w_init_stdlib() {
 	w_add_function("ERROR", bif_error);
 	w_add_function("PRINT", bif_print);
@@ -2361,4 +2558,10 @@ void w_init_stdlib() {
 	w_add_function("TRIM", bif_trim);
 	w_add_function("INSTR", bif_instr);
 	w_add_function("IIF", bif_iif);
+	w_add_function("LLEN", bif_llen);
+	w_add_function("LGET", bif_lget);
+	w_add_function("LADD", bif_ladd);
+	w_add_function("LDEL", bif_ldel);
+	w_add_function("LHEAD", bif_lhead);
+	w_add_function("LTAIL", bif_ltail);
 }
