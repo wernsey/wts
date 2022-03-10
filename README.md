@@ -47,6 +47,9 @@ Maybe `w_debug_info` could be removed and line number information always
 added. WTS currently allows you to omit it because the line numbers add
 quite a bit of overhead to the compiled bytecode.
 
+You should be able to call `w_gosub()` recursively. At the moment you
+can't because it sets the stack pointer to 0 when it starts.
+
 API functions that rely on `FILE*` arguments should be reconsidered so
 that it could be used where filesystems are unavailable:
 
@@ -58,6 +61,28 @@ that it could be used where filesystems are unavailable:
   the input comes from.
 * Ditto for `w_save_bytecode()` and `w_load_bytecode()`, although those
   two require `fwrite()` and `fread()` equivalents.
+
+The **caveat** of `w_as_string()` could maybe be eliminated by changing
+the implementation like so:
+
+```c
+const char *w_as_string(W_runtime *rt, W_value *val, char buffer[32]) {
+	if(val->type == WV_NUM) {
+		snprintf(buffer, sizeof buffer, "%d", val->v.n);
+		return buffer;
+	}
+	return CHAR_PTR(val->v.sp);
+}
+```
+
+Don't do it too hastily: There might be other cases where a garbage collection
+could move the string around in the RAM that I haven't considered yet, like
+a call to `w_return_string()` (though I think in that case you'd already have
+consumed your string).
+
+(If I were to do this, I ought to remove the conversion from `w_as_number()`
+as well, so that the value stays a string, but I just return the `atoi()`-ed
+value of it.)
 
 # Documentation
 

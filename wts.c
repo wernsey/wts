@@ -21,37 +21,26 @@ around for a while longer, given its complexity */
 #endif
 
 /* Maximum size of strings that the interpreter can handle,
-as well as the size of the buffer that will hold string constants and
-identifiers during parsing */
+as well as the size of the buffers that will hold strings during parsing */
 #define STRING_SIZE 256
 
 /* Version number written to the bytecode file */
 #define FILE_VERSION 1
 
-/* I like to have the parser object a local variable of the `compile_pass()` function
+/* I like to have the `Parser` object a local variable of the `compile_pass()` function
 to keep things nicely reentrant, but some compilers don't like allocating such large
-large objects on the stack, so define this to make it a static global variable. */
+objects on the stack, so define this to make it a static global variable. */
 #define GLOBAL_PARSER
+
+/* The maximum number of functions that the interpreter can handle.
+That is, the total number of functions that can be registered through `w_add_function()`
+*/
+#define MAX_FUNCTIONS	64
 
 int w_debug_info = 1;
 
-typedef struct W_bytecode_header {
-	w_ptr code_offset;
-	w_uint code_size;
-	w_ptr meta_offset;
-	w_uint meta_size;
-} W_bytecode_header;
-
-typedef struct W_meta_header {
-	w_ptr strings;
-	w_ptr vars;
-	w_uint nvars;
-	w_ptr labels;
-	w_ptr lines;
-} W_meta_header;
-
-#define MAX_FUNCTIONS	32
-/* This could be reentrant */
+/* The functions that can be called by the interpreter.
+I'm not too fond that this is a global variable, but there's no other convenient place to put it */
 static struct function {
 	const char *name;
 	W_function fun;
@@ -68,6 +57,23 @@ int w_add_function(const char *name, W_function fun) {
 	f->fun = fun;
 	return 1;
 }
+
+/* Header data in the bytecode */
+typedef struct W_bytecode_header {
+	w_ptr code_offset;
+	w_uint code_size;
+	w_ptr meta_offset;
+	w_uint meta_size;
+} W_bytecode_header;
+
+/* Header of the meta data in the bytecode */
+typedef struct W_meta_header {
+	w_ptr strings;
+	w_ptr vars;
+	w_uint nvars;
+	w_ptr labels;
+	w_ptr lines;
+} W_meta_header;
 
 #define REAL_ADDR(area,ptr) ((void*)&area[ptr])
 

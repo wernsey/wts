@@ -1,7 +1,6 @@
+# Script to excercise the garbage collector.
 # https://en.wikipedia.org/wiki/99_Bottles_of_Beer
 
-
-# The presence of this variable causes an assertion failure:
 a = "some string"
 
 b = 99
