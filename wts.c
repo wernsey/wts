@@ -1922,6 +1922,7 @@ int w_execute(W_runtime *rt) {
 }
 
 int w_gosub(W_runtime *rt, const char *sub) {
+	int rv, oldsp;
 	w_ptr dest = 0xFFFF, a;
 	W_meta_header *metahdr = (W_meta_header *)rt->meta;
 	assert(rt->ncode > 0 && *((w_uint*)&rt->code[rt->ncode-2]) == I_END);
@@ -1944,11 +1945,13 @@ int w_gosub(W_runtime *rt, const char *sub) {
 	/* Push the address of the last instruction in the bytecode (which
 	will be an I_END) onto the stack, so that if a RETURN is encountered
 	it will just end gracefully. */
-	rt->stack[0].type = WV_PTR;
-	rt->stack[0].v.n = rt->ncode-2;
-	rt->sp = 1;
+	rt->stack[rt->sp].type = WV_PTR;
+	rt->stack[rt->sp].v.n = rt->ncode-2;
+	oldsp = rt->sp++;
+	rv = run(rt, dest);
+	rt->sp = oldsp;
 
-	return run(rt, dest);
+	return rv;
 }
 
 int w_show_variables(W_runtime *rt, FILE *dest) {
@@ -2043,17 +2046,8 @@ int w_return_string(W_runtime *rt, const char *str) {
 /**
  * # Built-in functions
  *
- * These functions are built-in to the interpreter by default. See `w_init_stdlib()`
- *
- * ## `ERROR([msg])`
- *
- * Halts the interpreter and displays the optional error message `msg`
+ * These functions are built-in to the interpreter by default. See `w_init_stdlib()`, subsection [void w_init_stdlib()]
  */
-static int bif_error(W_runtime *rt, int argc, W_value *argv) {
-	if(argc)
-		return w_error("%u: %s", w_current_line(rt), w_as_string(rt, &argv[0]));
-	return w_error("%u: ?", w_current_line(rt));
-}
 
 /**
  * ## `PRINT(v1,v2,v3,...)`
@@ -2096,17 +2090,57 @@ static int bif_input(W_runtime *rt, int argc, W_value *argv) {
 }
 
 /**
- * ## `GC()`
- * Invokes the garbage collector.
- *
- * Returns the number of bytes reclaimed.
+ * ## `IIF(cond, tval, fval)`
+ * If `cond` is non-zero, returns `tval` otherwise returns `fval`.
  */
-static int bif_gc(W_runtime *rt, int argc, W_value *argv) {
-	unsigned int reclaimed;
-	(void)argc;
-	(void)argv;
-	reclaimed = garbage_collect(rt);
-	return w_return_number(rt, reclaimed);
+static int bif_iif(W_runtime *rt, int argc, W_value *argv) {
+	if(argc < 3)
+		return w_error("%u: IIF() expects three arguments", w_current_line(rt));
+
+	if(w_as_number(rt, &argv[0]))
+		return w_return_val(rt, &argv[1]);
+	else
+		return w_return_val(rt, &argv[2]);
+}
+
+/**
+ * ## `CALL(subroutine, [mustExist=1])`
+ * Calls a subroutine named `subroutine`.
+ *
+ * `CALL("sub")` is equivalent to `GOSUB sub`.
+ *
+ * If the `mustExist` parameter is 1 (the default) then `CALL()` will cause
+ * an error if the subroutine doesn't exist. If it is 0 then `CALL()` will
+ * just return -1 without raising an error.
+ */
+static int bif_call(W_runtime *rt, int argc, W_value *argv) {
+	const char *sub;
+	int mustExist = 1, result;
+	if(argc < 1)
+		return w_error("%u: CALL() expects a string argument", w_current_line(rt));
+	sub = w_as_string(rt, &argv[0]);
+	if(argc > 1)
+		mustExist = w_as_number(rt, &argv[1]);
+	result = w_gosub(rt, sub);
+	w_return_number(rt, result);
+	if(result < 0) {
+		if(mustExist)
+			return w_error("%u: CALL(): No subroutine '%s'", w_current_line(rt), sub);
+		else
+			return 1;
+	}
+	return result;
+}
+
+/**
+ * ## `ERROR([msg])`
+ *
+ * Halts the interpreter and displays the optional error message `msg`
+ */
+static int bif_error(W_runtime *rt, int argc, W_value *argv) {
+	if(argc)
+		return w_error("%u: %s", w_current_line(rt), w_as_string(rt, &argv[0]));
+	return w_error("%u: ?", w_current_line(rt));
 }
 
 /**
@@ -2201,7 +2235,7 @@ static int bif_len(W_runtime *rt, int argc, W_value *argv) {
 
 /**
  * ## `UCASE(s)`
- * Converts the string `s` to uppercase
+ * Converts the string `s` to uppercase.
  */
 static int bif_ucase(W_runtime *rt, int argc, W_value *argv) {
 	const char *s;
@@ -2335,20 +2369,6 @@ static int bif_instr(W_runtime *rt, int argc, W_value *argv) {
 	if(f)
 		return w_return_number(rt, (f - s) + 1);
 	return w_return_number(rt, 0);
-}
-
-/**
- * ## `IIF(cond, tval, fval)`
- * If `cond` is non-zero, returns `tval` otherwise returns `fval`.
- */
-static int bif_iif(W_runtime *rt, int argc, W_value *argv) {
-	if(argc < 3)
-		return w_error("%u: IIF() expects three arguments", w_current_line(rt));
-
-	if(w_as_number(rt, &argv[0]))
-		return w_return_val(rt, &argv[1]);
-	else
-		return w_return_val(rt, &argv[2]);
 }
 
 /**
@@ -2544,11 +2564,24 @@ static int bif_ltail(W_runtime *rt, int argc, W_value *argv) {
 	return w_return_string(rt, str);
 }
 
+/**
+ * ## `GC()`
+ * Invokes the garbage collector.
+ *
+ * Returns the number of bytes reclaimed.
+ */
+static int bif_gc(W_runtime *rt, int argc, W_value *argv) {
+	unsigned int reclaimed;
+	(void)argc;
+	(void)argv;
+	reclaimed = garbage_collect(rt);
+	return w_return_number(rt, reclaimed);
+}
+
 void w_init_stdlib() {
 	w_add_function("ERROR", bif_error);
 	w_add_function("PRINT", bif_print);
 	w_add_function("INPUT", bif_input);
-	w_add_function("GC", bif_gc);
 	w_add_function("MIN", bif_min);
 	w_add_function("MAX", bif_max);
 	w_add_function("ASC", bif_asc);
@@ -2564,10 +2597,12 @@ void w_init_stdlib() {
 	w_add_function("TRIM", bif_trim);
 	w_add_function("INSTR", bif_instr);
 	w_add_function("IIF", bif_iif);
+	w_add_function("CALL", bif_call);
 	w_add_function("LLEN", bif_llen);
 	w_add_function("LGET", bif_lget);
 	w_add_function("LADD", bif_ladd);
 	w_add_function("LDEL", bif_ldel);
 	w_add_function("LHEAD", bif_lhead);
 	w_add_function("LTAIL", bif_ltail);
+	w_add_function("GC", bif_gc);
 }

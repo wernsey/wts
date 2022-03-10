@@ -245,31 +245,32 @@ int w_is_string(W_value *val);
  * #### `const char *w_as_string(W_runtime *rt, W_value *val)`
  * Retrieves a value as a C-string.
  *
- * **Caveat**: If the value is not a string, it will be converted.
- * This may in turn trigger the garbage collector which in turn
- * may move other strings around in the interpreter's RAM, making
- * other values obtained from `w_as_string()` invalid.
+ * !!! WARNING: Caveat
+ *     If the value is not a string, it will be converted.
+ *     This may in turn trigger the garbage collector which in turn
+ *     may move other strings around in the interpreter's RAM, making
+ *     other values obtained from `w_as_string()` invalid.
  *
- * For example, in this snippet
- * ```c
- * const char *a, *b;
- * a = w_as_string(rt, &argv[0]); // ... (1)
- * b = w_as_string(rt, &argv[1]); // ... (2)
- * ```
- * if the `w_as_string()` on line (2) triggers the garbage collector,
- * the pointer obtained by the call in line (1) may end up pointing to
- * garbage.
+ *     For example, in this snippet
+ *     ```c
+ *     const char *a, *b;
+ *     a = w_as_string(rt, &argv[0]); // ... (1)
+ *     b = w_as_string(rt, &argv[1]); // ... (2)
+ *     ```
+ *     if the `w_as_string()` on line (2) triggers the garbage collector,
+ *     the pointer obtained by the call in line (1) may end up pointing to
+ *     garbage.
  *
- * To get around this, call `w_as_string()` again, like so:
- * ```c
- * const char *a, *b;
- * a = w_as_string(rt, &argv[0]); // ... (1)
- * b = w_as_string(rt, &argv[1]); // ... (2)
- * a = w_as_string(rt, &argv[0]); // ... (3)
- * ```
- * where the `w_as_string()` call on line (3) cannot trigger the GC
- * (because line (1) would've done it already), so after that both
- * pointers will point to valid string data.
+ *     To get around this, call `w_as_string()` again, like so:
+ *     ```c
+ *     const char *a, *b;
+ *     a = w_as_string(rt, &argv[0]); // ... (1)
+ *     b = w_as_string(rt, &argv[1]); // ... (2)
+ *     a = w_as_string(rt, &argv[0]); // ... (3)
+ *     ```
+ *     where the `w_as_string()` call on line (3) cannot trigger the GC
+ *     (because line (1) would've done it already), so after that both
+ *     pointers will point to valid string data.
  */
 const char *w_as_string(W_runtime *rt, W_value *val);
 
