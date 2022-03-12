@@ -2394,6 +2394,13 @@ static int bif_instr(W_runtime *rt, int argc, W_value *argv) {
  *   The empty string after the `;` is not considered to be an item.
  * * `'a; '` - a list with two items, `'a'` and  `''`.
  *   The space character after the `;` _is_ considered to be an item, but is trimmed.
+ *
+ * !!! NOTE
+ *     Lists are indexed from 1: In functions that take a parameter `n` (like `LGET()`
+ *     and `LSET()`)  the first item is at 1 and the last item is at `LLEN(list)`
+ *
+ * !!! WARNING:
+ *     I am obligted to inform you that operations on the lists are $O(n)$
  */
 
 #define LIST_DELIM ';'
@@ -2421,7 +2428,6 @@ static int bif_llen(W_runtime *rt, int argc, W_value *argv) {
 /**
  * ### `LGET(list, n)`
  * Gets the `n`'th item in a list.
- * The first item is at 1, the last item is at `LLEN(list)`
  */
 static int bif_lget(W_runtime *rt, int argc, W_value *argv) {
 	w_uint ctr = 0;
@@ -2437,16 +2443,61 @@ static int bif_lget(W_runtime *rt, int argc, W_value *argv) {
 		if(!str[0]) break;
 		start = str;
 		while(str[0] && str[0] != LIST_DELIM) str++;
-		end = str;
-		while(start < end && isspace(start[0])) start++;
-		while(end - 1 > start && isspace(end[-1])) end--;
 		ctr++;
-		if(ctr == n)
+		if(ctr == n) {
+			end = str;
+			while(start < end && isspace(start[0])) start++;
+			while(end - 1 > start && isspace(end[-1])) end--;
 			return w_return_stringl(rt, start, end - start);
+		}
 		if(str[0] == LIST_DELIM)
 			str++;
 	}
 	return w_return_stringl(rt, "", 0);
+}
+
+/**
+ * ### `LSET(list, n, value)`
+ * Sets the `n`'th item in a list to the `value`.
+ */
+static int bif_lset(W_runtime *rt, int argc, W_value *argv) {
+	w_uint ctr = 0;
+	w_int n;
+	const char *list, *str, *val, *start;
+	char buffer[STRING_SIZE];
+
+	if(argc != 3 || !w_is_string(&argv[0]) || !w_is_number(&argv[1]))
+		return w_error("%u: LSET() expects a string, a number and a value argument", w_current_line(rt));
+	list = w_as_string(rt, &argv[0]);
+	n = w_as_number(rt, &argv[1]);
+	val = w_as_string(rt, &argv[2]);
+	list = w_as_string(rt, &argv[0]); /* "caveat" rears its ugly head again */
+	if(n <= 0)
+		return w_return_string(rt, list);
+	str = list;
+	for(;;) {
+		if(!str[0]) break;
+		start = str;
+		while(str[0] && str[0] != LIST_DELIM) str++;
+		ctr++;
+		if(ctr == n) {
+			size_t vlen = strlen(val);
+			size_t len = start - list;
+			if(len + vlen > sizeof(buffer))
+				return w_error("%u: LADD() result is too long", w_current_line(rt));
+			memcpy(buffer, list, len);
+			memcpy(buffer + len, val, vlen);
+			len += vlen;
+			vlen = strlen(str);
+			if(len + vlen > sizeof(buffer))
+				return w_error("%u: LADD() result is too long", w_current_line(rt));
+			memcpy(buffer + len, str, vlen);
+			return w_return_stringl(rt, buffer, len + vlen);
+		}
+		if(str[0] == LIST_DELIM)
+			str++;
+	}
+	return w_return_string(rt, list);
 }
 
 /**
@@ -2496,7 +2547,6 @@ static int bif_ladd(W_runtime *rt, int argc, W_value *argv) {
 /**
  * ### `LDEL(list, n)`
  * Deletes the `n`'th item in a list.
- * The first item is 1, the last item is at `LLEN(list)`
  */
 static int bif_ldel(W_runtime *rt, int argc, W_value *argv) {
 	w_uint ctr = 0, len;
@@ -2600,6 +2650,7 @@ void w_init_stdlib() {
 	w_add_function("CALL", bif_call);
 	w_add_function("LLEN", bif_llen);
 	w_add_function("LGET", bif_lget);
+	w_add_function("LSET", bif_lset);
 	w_add_function("LADD", bif_ladd);
 	w_add_function("LDEL", bif_ldel);
 	w_add_function("LHEAD", bif_lhead);
