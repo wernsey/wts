@@ -12,6 +12,10 @@ print '"',left(X, 5), '"'
 print '"', right(X, 5), '"'
 print '"', mid(X, 4, 8), '"'
 
+print '* "',left(X, 25), '"'
+print '* "', right(X, 25), '"'
+print '* "', mid(X, 1, 0), '"'
+
 print '"', trim("  to be trimmed\t  "), '"'
 
 print instr(X, "Wor"), ' ', instr(X, "War")

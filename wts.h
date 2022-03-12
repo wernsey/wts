@@ -2,7 +2,7 @@
 #define WTS_H
 
 /**
- *	**WTS - What the script!?**
+ *  **WTS - What the script!?**
  */
 
 /**
@@ -16,12 +16,16 @@
  * * `MAX_ROM` - Number of bytes required for ROM: `MAX_CODE` + `MAX_CONST`
  * * `MAX_RAM` - Bytes of RAM available to the interpreter. The stack and variables
  *               are stored in a buffer of this size.
+ * * `STRING_SIZE` - Maximum size of strings that the interpreter can handle,
+ *               as well as the size of the buffers that will hold strings during
+ *               parsing.
  */
 
-#define MAX_CODE		4096
-#define MAX_CONST		4096
-#define MAX_ROM			(MAX_CODE + MAX_CONST)
-#define MAX_RAM			4096
+#define MAX_CODE        4096
+#define MAX_CONST       4096
+#define MAX_ROM         (MAX_CODE + MAX_CONST)
+#define MAX_RAM         4096
+#define STRING_SIZE     256
 
 /**
  * # Typedefs
@@ -64,8 +68,8 @@ extern void (*w_error_fun)(const char *);
  * Stores the byte code that has been compiled.
  */
 typedef struct W_bytecode {
-	unsigned char rom[MAX_ROM];
-	w_uint romsize;
+    unsigned char rom[MAX_ROM];
+    w_uint romsize;
 } W_bytecode;
 
 /**
@@ -74,12 +78,12 @@ typedef struct W_bytecode {
  * Variables and values stored in the VM
  */
 typedef struct W_value {
-	W_type type;
-	union {
-		w_int n;
-		w_ptr	p;
-		w_ptr	sp;
-	} v;
+    W_type type;
+    union {
+        w_int n;
+        w_ptr   p;
+        w_ptr   sp;
+    } v;
 } W_value;
 
 /**
@@ -89,20 +93,20 @@ typedef struct W_value {
  */
 typedef struct W_runtime {
 
-	W_bytecode *bc;
+    W_bytecode *bc;
 
-	unsigned char ram[MAX_RAM];
+    unsigned char ram[MAX_RAM];
 
-	unsigned char *code;
-	char *meta;
+    unsigned char *code;
+    char *meta;
 
-	w_uint nvars, ncode;
-	w_ptr bump, heap;
+    w_uint nvars, ncode;
+    w_ptr bump, heap;
 
-	W_value *variables;
-	W_value *stack;
+    W_value *variables;
+    W_value *stack;
 
-	w_ptr sp, pc;
+    w_ptr sp, pc;
 
 } W_runtime;
 
@@ -242,37 +246,14 @@ void w_init_stdlib();
 int w_is_string(W_value *val);
 
 /**
- * #### `const char *w_as_string(W_runtime *rt, W_value *val)`
+ * #### `const char *w_as_string(W_runtime *rt, W_value *val, char buffer[], unsigned int bufsize)`
  * Retrieves a value as a C-string.
  *
- * !!! WARNING: Caveat
- *     If the value is not a string, it will be converted.
- *     This may in turn trigger the garbage collector which in turn
- *     may move other strings around in the interpreter's RAM, making
- *     other values obtained from `w_as_string()` invalid.
- *
- *     For example, in this snippet
- *     ```c
- *     const char *a, *b;
- *     a = w_as_string(rt, &argv[0]); // ... (1)
- *     b = w_as_string(rt, &argv[1]); // ... (2)
- *     ```
- *     if the `w_as_string()` on line (2) triggers the garbage collector,
- *     the pointer obtained by the call in line (1) may end up pointing to
- *     garbage.
- *
- *     To get around this, call `w_as_string()` again, like so:
- *     ```c
- *     const char *a, *b;
- *     a = w_as_string(rt, &argv[0]); // ... (1)
- *     b = w_as_string(rt, &argv[1]); // ... (2)
- *     a = w_as_string(rt, &argv[0]); // ... (3)
- *     ```
- *     where the `w_as_string()` call on line (3) cannot trigger the GC
- *     (because line (1) would've done it already), so after that both
- *     pointers will point to valid string data.
+ * The string value is copied into `buffer`, whose size is passed through `bufsize`. 
+ * The buffer must have at least `STRING_SIZE+1` bytes available to ensure it will 
+ * be able to hold any string in the interpreter.
  */
-const char *w_as_string(W_runtime *rt, W_value *val);
+const char *w_as_string(W_runtime *rt, W_value *val, char buffer[], unsigned int bufsize);
 
 /**
  * #### `int w_is_number(W_value *val)`
