@@ -2165,6 +2165,8 @@ static int bif_max(W_runtime *rt, int argc, W_value *argv) {
 }
 
 /**
+ * ## Conversion Functions
+ *
  * ## `ASC(s)`
  * Returns the ASCII value of the first character in the string `s`
  */
@@ -2178,7 +2180,7 @@ static int bif_asc(W_runtime *rt, int argc, W_value *argv) {
 }
 
 /**
- * ## `CHR(n)`
+ * ### `CHR(n)`
  * Converts the ASCII value `n` to a string.
  */
 static int bif_chr(W_runtime *rt, int argc, W_value *argv) {
@@ -2190,7 +2192,7 @@ static int bif_chr(W_runtime *rt, int argc, W_value *argv) {
 }
 
 /**
- * ## `STR(v)`
+ * ### `STR(v)`
  * Converts the value `v` to a string.
  */
 static int bif_str(W_runtime *rt, int argc, W_value *argv) {
@@ -2203,7 +2205,7 @@ static int bif_str(W_runtime *rt, int argc, W_value *argv) {
 }
 
 /**
- * ## `NUM(v)`
+ * ### `NUM(v)`
  * Converts the value `v` to a number.
  */
 static int bif_num(W_runtime *rt, int argc, W_value *argv) {
@@ -2215,25 +2217,26 @@ static int bif_num(W_runtime *rt, int argc, W_value *argv) {
 }
 
 /**
- * ## `LEN(s)`
+ * ## String Functions
+ *
+ * ### `LEN(s)`
  * Returns the length of string `s`.
  */
 static int bif_len(W_runtime *rt, int argc, W_value *argv) {
-	const char *s;
 	char buffer[STRING_SIZE+1];
-	if(argc < 1 || !w_is_string(&argv[0]))
+	if(argc < 1)
 		return w_error("%u: LEN() expects a string", w_current_line(rt));
-	s = w_as_string(rt, &argv[0], buffer, sizeof(buffer));
-	return w_return_number(rt, strlen(s));
+	w_as_string(rt, &argv[0], buffer, sizeof(buffer));
+	return w_return_number(rt, strlen(buffer));
 }
 
 /**
- * ## `UCASE(s)`
+ * ### `UCASE(s)`
  * Converts the string `s` to uppercase.
  */
 static int bif_ucase(W_runtime *rt, int argc, W_value *argv) {
 	char buffer[STRING_SIZE+1], *s;
-	if(argc < 1 || !w_is_string(&argv[0]))
+	if(argc < 1)
 		return w_error("%u: UCASE() expects a string", w_current_line(rt));
 	w_as_string(rt, &argv[0], buffer, sizeof(buffer));
 	for(s = buffer; s[0]; s++)
@@ -2242,12 +2245,12 @@ static int bif_ucase(W_runtime *rt, int argc, W_value *argv) {
 }
 
 /**
- * ## `LCASE(s)`
+ * ### `LCASE(s)`
  * Converts the string `s` to lowercase.
  */
 static int bif_lcase(W_runtime *rt, int argc, W_value *argv) {
 	char buffer[STRING_SIZE+1], *s;
-	if(argc < 1 || !w_is_string(&argv[0]))
+	if(argc < 1)
 		return w_error("%u: LCASE() expects a string", w_current_line(rt));
 	w_as_string(rt, &argv[0], buffer, sizeof(buffer));
 	for(s = buffer; s[0]; s++)
@@ -2256,13 +2259,13 @@ static int bif_lcase(W_runtime *rt, int argc, W_value *argv) {
 }
 
 /**
- * ## `LEFT(s, n)`
+ * ### `LEFT(s, n)`
  * Returns the `n` leftmost characters in `s`
  */
 static int bif_left(W_runtime *rt, int argc, W_value *argv) {
 	char buffer[STRING_SIZE+1];
 	int n;
-	if(argc < 2 || !w_is_string(&argv[0]))
+	if(argc < 2)
 		return w_error("%u: LEFT() expects a string and a number", w_current_line(rt));
 	w_as_string(rt, &argv[0], buffer, sizeof(buffer));
 	n = w_as_number(rt, &argv[1]);
@@ -2273,7 +2276,7 @@ static int bif_left(W_runtime *rt, int argc, W_value *argv) {
 }
 
 /**
- * ## `RIGHT(s, n)`
+ * ### `RIGHT(s, n)`
  * Returns the `n` rightmost characters in `s`
  */
 static int bif_right(W_runtime *rt, int argc, W_value *argv) {
@@ -2281,7 +2284,7 @@ static int bif_right(W_runtime *rt, int argc, W_value *argv) {
 	char buffer[STRING_SIZE+1];
 	w_int n;
 	size_t len;
-	if(argc < 2 || !w_is_string(&argv[0]))
+	if(argc < 2)
 		return w_error("%u: RIGHT() expects a string and a number", w_current_line(rt));
 	s = w_as_string(rt, &argv[0], buffer, sizeof(buffer));
 	n = w_as_number(rt, &argv[1]);
@@ -2293,64 +2296,59 @@ static int bif_right(W_runtime *rt, int argc, W_value *argv) {
 }
 
 /**
- * ## `MID(s, m,n)`
+ * ### `MID(s, m,n)`
  * Returns `n` characters from the middle of `s` starting at index `m`
  */
 static int bif_mid(W_runtime *rt, int argc, W_value *argv) {
-	const char *s;
 	w_int m,n;
-	char buffer[STRING_SIZE+1], o[STRING_SIZE+1];
-	int i = 0;
-	if(argc < 3 || !w_is_string(&argv[0]))
+	char buffer[STRING_SIZE+1], *s;
+	size_t len;
+	if(argc < 3)
 		return w_error("%u: MID() expects a string and two numbers", w_current_line(rt));
-	s = w_as_string(rt, &argv[0], buffer, sizeof(buffer));
+	w_as_string(rt, &argv[0], buffer, sizeof(buffer));
 	m = w_as_number(rt, &argv[1]) - 1;
 	n = w_as_number(rt, &argv[2]);
 	if(n < 0 || m < 0)
 		return w_error("%u: bad parameters to MID()", w_current_line(rt));
-	while(m < n && s[m] && i < STRING_SIZE)
-		o[i++] = s[m++];
-	o[i] = '\0';
-	return w_return_string(rt, o);
+	len = strlen(buffer);
+	if(m >= (w_int)len)
+		return w_return_string(rt, "");
+	s = buffer + m;
+	len -= m;
+	if(n > (w_int)len) n = len;
+	s[n] = '\0';
+	return w_return_string(rt, s);
 }
 
 /**
- * ## `TRIM(s)`
+ * ### `TRIM(s)`
  * Trims leading and trailing whitespace from the string `s`
  */
 static int bif_trim(W_runtime *rt, int argc, W_value *argv) {
-	const char *s;
-	char buffer[STRING_SIZE+1], o[STRING_SIZE+1];
-	int i = 0;
-	if(argc < 1 || !w_is_string(&argv[0]))
+	char buffer[STRING_SIZE+1], *s;
+	size_t len;
+	if(argc < 1)
 		return w_error("%u: TRIM() expects a string argument", w_current_line(rt));
-	s = w_as_string(rt, &argv[0], buffer, sizeof(buffer));
-
+	w_as_string(rt, &argv[0], buffer, sizeof(buffer));
+	s = buffer;
 	while(s[0] && isspace(s[0])) s++;
-
-	for(i = 0; s[i] && i < STRING_SIZE; i++)
-		o[i] = s[i];
-	o[i]='\0';
-	while(i > 0 && isspace(o[i - 1])) o[--i] = '\0';
-	return w_return_string(rt, o);
+	len = strlen(s);
+	while(len > 0 && isspace(s[len - 1])) s[--len] = '\0';
+	return w_return_string(rt, s);
 }
 
 /**
- * ## `INSTR(s,f)`
+ * ### `INSTR(s,f)`
  * Searches for the string `f` in `s` and returns its index, or 0 if not found.
  */
 static int bif_instr(W_runtime *rt, int argc, W_value *argv) {
 	const char *s, *f;
 	char haystack[STRING_SIZE+1], needle[STRING_SIZE+1];
 	if(argc < 2)
-		w_return_number(rt, 0);
-
-	if(!w_is_string(&argv[0]) || !w_is_string(&argv[1]))
-		return w_error("%u: INSTR() expects two string arguments", w_current_line(rt));
-
+		return w_return_number(rt, 0);
 	s = w_as_string(rt, &argv[0], haystack, sizeof(haystack));
 	f = w_as_string(rt, &argv[1], needle, sizeof(needle));
-	f = (const char *)strstr(s, f);
+	f = strstr(s, f);
 	if(f)
 		return w_return_number(rt, (f - s) + 1);
 	return w_return_number(rt, 0);

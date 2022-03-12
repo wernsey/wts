@@ -47,9 +47,6 @@ Maybe `w_debug_info` could be removed and line number information always
 added. WTS currently allows you to omit it because the line numbers add
 quite a bit of overhead to the compiled bytecode.
 
-Now that `w_as_string()` copies the string into a buffer, some of the
-built-in functions (like `MID()` and `TRIM()`) can be simplified.
-
 API functions that rely on `FILE*` arguments should be reconsidered so
 that it could be used where filesystems are unavailable:
 

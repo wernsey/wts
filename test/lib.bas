@@ -1,5 +1,5 @@
-print min(3, 6, 7, 4, 2, 8)
-print max(3, 6, 7, 4, 2, 8)
+print min(8, 3, 6, -5, 7, -4, 2, 8, 13, 3, 4, 7)
+print max(8, 3, 6, -5, 7, -4, 2, 8, 13, 3, 4, 7)
 
 print asc('A'), " ", chr(65)
 
@@ -8,15 +8,15 @@ print len(X)
 print ucase(X)
 print lcase(X)
 
-print '"',left(X, 5), '"'
-print '"', right(X, 5), '"'
-print '"', mid(X, 4, 8), '"'
+print '* LEFT ...: "',left(X, 5), '"'
+print '* RIGHT ..: "', right(X, 5), '"'
+print '* MID ....: "', mid(X, 4, 5), '"'
 
-print '* "',left(X, 25), '"'
-print '* "', right(X, 25), '"'
-print '* "', mid(X, 1, 0), '"'
+print '* LEFT ...: "',left(X, 25), '"'
+print '* RIGHT ..: "', right(X, 25), '"'
+print '* MID ....: "', mid(X, 1, 0), '"'
 
-print '"', trim("  to be trimmed\t  "), '"'
+print '* TRIM ...: "', trim(" \t\n to be trimmed\t  "), '"'
 
 print instr(X, "Wor"), ' ', instr(X, "War")
 
