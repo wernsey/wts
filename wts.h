@@ -183,6 +183,58 @@ int w_execute(W_runtime *rt);
 int w_gosub(W_runtime *rt, const char *sub);
 
 /**
+ * ### `W_value *w_get_variable(W_runtime *rt, const char *name)`
+ * Gets a variable named `name` in the runtime `rt`.
+ *
+ * It returns `NULL` if the variable is not available in the runtime (which
+ * just means that the script does not refer to that variable).
+ */
+W_value *w_get_variable(W_runtime *rt, const char *name);
+
+/**
+ * ### `int w_set_variable_stringl(W_runtime *rt, const char *name, const char *str, size_t len)`
+ * Sets a variable named `name` to the string value `str` of length `len`.
+ *
+ * It returns 1 on success, -1 if the variable is not available in the runtime,
+ * and 0 on error.
+ */
+int w_set_variable_stringl(W_runtime *rt, const char *name, const char *str, size_t len);
+
+/**
+ * ### `int w_set_variable_string(W_runtime *rt, const char *name, const char *str)`
+ * Sets a variable named `name` to the string value `str`.
+ *
+ * It returns 1 on success, -1 if the variable is not available in the runtime,
+ * and 0 on error.
+ */
+int w_set_variable_string(W_runtime *rt, const char *name, const char *str);
+
+/**
+ * ### `int w_set_variable_number(W_runtime *rt, const char *name, w_int num)`
+ * Sets a variable named `name` to the numeric value `num`.
+ *
+ * It returns 1 on success, -1 if the variable is not available in the runtime.
+ * There are no error conditions.
+ */
+int w_set_variable_number(W_runtime *rt, const char *name, w_int num);
+
+/**
+ * ### `const char *w_get_variable_string(W_runtime *rt, const char *name, char buffer[], unsigned int bufsize)`
+ * Retrieves the string value of a variable named `name`.
+ *
+ * The result is copied to `buffer`. The size of `buffer` is passed through `bufsize`.
+ * It must have at least `STRING_SIZE+1` bytes to ensure it will be able to hold any
+ * string in the interpreter.
+ */
+const char *w_get_variable_string(W_runtime *rt, const char *name, char buffer[], unsigned int bufsize);
+
+/**
+ * ### `w_int w_get_variable_number(W_runtime *rt, const char *name)`
+ * Retrieves the numeric value of a variable named `name`.
+ */
+w_int w_get_variable_number(W_runtime *rt, const char *name);
+
+/**
  * ## Handling errors
  *
  * ### `int w_error(const char *fmt, ...)`
@@ -249,8 +301,8 @@ int w_is_string(W_value *val);
  * #### `const char *w_as_string(W_runtime *rt, W_value *val, char buffer[], unsigned int bufsize)`
  * Retrieves a value as a C-string.
  *
- * The string value is copied into `buffer`, whose size is passed through `bufsize`. 
- * The buffer must have at least `STRING_SIZE+1` bytes available to ensure it will 
+ * The string value is copied into `buffer`, whose size is passed through `bufsize`.
+ * The buffer must have at least `STRING_SIZE+1` bytes available to ensure it will
  * be able to hold any string in the interpreter.
  */
 const char *w_as_string(W_runtime *rt, W_value *val, char buffer[], unsigned int bufsize);

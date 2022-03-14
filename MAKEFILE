@@ -27,7 +27,7 @@ endif
 all: $(EXECUTABLE) docs
 
 debug:
-	make BUILD=debug
+	@make BUILD=debug
 
 $(EXECUTABLE): $(OBJECTS)
 	$(CC) $(LDFLAGS) $(OBJECTS) -o $@

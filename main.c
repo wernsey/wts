@@ -1,5 +1,6 @@
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include <time.h>
 
 #include "getopt.h"
@@ -14,19 +15,21 @@ static void usage(const char *name, FILE *f) {
 	fprintf(f, "   \\ \\ /\\ / /  | | \\___ \\ \n");
 	fprintf(f, "    \\ V  V /   | |  ___) | \n");
 	fprintf(f, "     \\_/\\_/    |_| |____/ \n\n");
-	
+
 	fprintf(f, "       What The Script!?\n\n");
 	fprintf(f, "Usage: %s [options] infile\n", name);
 	fprintf(f, "Where [options] can be:\n");
-	fprintf(f, " -b bfile : read Bytecode from `bfile` rather than compiling\n");
-	fprintf(f, " -c cfile : write Compiled bytecode to `cfile`\n");
-	fprintf(f, " -D       : omit Debug info from bytecode\n");
-	fprintf(f, " -i       : show Information about the bytecode\n");
-	fprintf(f, " -E       : don't Execute the bytecode\n");
-	fprintf(f, " -g sub   : Gosub to subroutine `sub` and execute it\n");
-	fprintf(f, " -v       : show Variables contents after executing\n");
-	fprintf(f, " -V       : Verbose output\n");
-	fprintf(f, " -h       : displays this Help message\n");
+	fprintf(f, " -b bfile   : read Bytecode from `bfile` rather than compiling\n");
+	fprintf(f, " -c cfile   : write Compiled bytecode to `cfile`\n");
+	fprintf(f, " -D         : omit Debug info from bytecode\n");
+	fprintf(f, " -i         : show Information about the bytecode\n");
+	fprintf(f, " -E         : don't Execute the bytecode\n");
+	fprintf(f, " -g sub     : Gosub to subroutine `sub` and execute it\n");
+	fprintf(f, " -s var=val : Sets variable `var` to value `val` before executing\n");
+	fprintf(f, " -r var     : Retrieves variable `var` after executing\n");
+	fprintf(f, " -v         : show Variables' contents after executing\n");
+	fprintf(f, " -V         : Verbose output\n");
+	fprintf(f, " -h         : displays this Help message\n");
 }
 
 static struct W_bytecode bytecodes;
@@ -34,28 +37,41 @@ static struct W_runtime runtime;
 
 int main(int argc, char *argv[]) {
 	FILE *file;
-		
+
 	int c, execute = 1, info = 0, variables = 0, verbose = 0;
 	char *bfile = NULL, *cfile = NULL;
-	
 
 #define MAX_GOSUBS 8
 	const char *gosubs[MAX_GOSUBS];
 	int ngosubs = 0, i;
-	
-	while ((c = getopt(argc, argv, "b:c:DEivVg:h")) != -1)
+
+#define MAX_CHK_VARS 8
+	struct {char *var; enum {SET, GET} op; } chkvars[MAX_CHK_VARS];
+	int nchkvars = 0;
+
+	while ((c = getopt(argc, argv, "b:c:DEivVg:s:r:h")) != -1)
 		switch (c) {
 			case 'b': bfile = optarg; break;
 			case 'c': cfile = optarg; break;
 			case 'D': w_debug_info = 0; break;
 			case 'E': execute = 0; break;
 			case 'i': info = 1; break;
-			case 'g': 
+			case 'g':
 				if(ngosubs == MAX_GOSUBS) {
 					w_error("too many gosubs (max: %d)", MAX_GOSUBS);
 					return 1;
 				}
 				gosubs[ngosubs++] = optarg;
+				break;
+			case 's':
+			case 'r':
+				if(nchkvars == MAX_CHK_VARS) {
+					w_error("too many variables to set/retrieve (max: %d)", MAX_CHK_VARS);
+					return 1;
+				}
+				chkvars[nchkvars].var = optarg;
+				chkvars[nchkvars].op = c == 's' ? SET : GET;
+				nchkvars++;
 				break;
 			case 'v': variables = 1; break;
 			case 'V': verbose++; break;
@@ -63,10 +79,10 @@ int main(int argc, char *argv[]) {
 			case '?':
 			default: usage(argv[0], stderr); return 1;
 		}
-	
+
 	srand(time(NULL));
 	w_init_stdlib();
-	
+
 	if(!bfile) {
 		if(optind < argc) {
 			file = fopen(argv[optind], "r");
@@ -80,34 +96,59 @@ int main(int argc, char *argv[]) {
 				return 1;
 			}
 			fclose(file);
+			if(verbose) printf("* Script %s compiled\n", argv[optind]);
 		} else {
 			usage(argv[0], stderr);
 			return 1;
 		}
-	} else {	
+	} else {
 		if(!w_load_bytecode(&bytecodes, bfile)) {
 			w_error("unable to load bytecode from %s", bfile);
 			return 1;
 		}
 		if(verbose) printf("* bytecode loaded from %s\n", bfile);
-	}	
-	
+	}
+
 	if(info)
 		w_show_info(&bytecodes, stdout);
-	
+
 	if(cfile) {
 		if(!w_save_bytecode(&bytecodes, cfile)) {
 			w_error("unable to write bytecode to %s", cfile);
 			return 1;
-		} 
+		}
 		if(verbose) printf("* bytecode written to %s\n", cfile);
-	} 
-	
+	}
+
 	if(!w_init_runtime(&runtime, &bytecodes)) {
 		w_error("couldn't create runtime :(");
 		return 1;
 	}
-	
+
+	for(i = 0; i < nchkvars; i++) {
+		int result;
+		char *var, *val;
+		if(chkvars[i].op != SET) continue;
+		var = chkvars[i].var;
+		val = strchr(var, '=');
+		if(val) {
+			*val = '\0';
+			val++;
+		} else
+			val = "";
+		if(verbose) printf("Set `%s` to `%s`\n", var, val);
+		result = w_set_variable_string(&runtime, var, val);
+		if(!result) {
+			w_error("Unable to set variable `%s` to value `%s`", var, val);
+			return 1;
+		} else if(verbose && result == -1) {
+			/* A -1 does not really count as an error - It just means that
+				the variable you're trying to set is not referenced in the
+				script, so the interpreter can't do anything with it. */
+			printf("No variable `%s` in runtime\n", var);
+		}
+	}
+
 	if(verbose) printf("===========\n");
 	if(execute) {
 		if(!w_execute(&runtime)) {
@@ -115,25 +156,33 @@ int main(int argc, char *argv[]) {
 			return 1;
 		}
 	}
-	
+
 	for(i = 0; i < ngosubs; i++) {
 		int res;
 		if(verbose) printf("gosub %s:\n", gosubs[i]);
 		res = w_gosub(&runtime, gosubs[i]);
 		if(res < 0) {
-			w_error("no subroutine named `%s`", gosubs[i]);			
+			w_error("no subroutine named `%s`", gosubs[i]);
 		} else if(!res) {
 			w_error("%u: error in subroutine `%s`", w_current_line(&runtime), gosubs[i]);
 			return 1;
 		}
 	}
 	if(verbose) printf(" ~ fin ~\n");
-	
+
 	if(variables) {
 		/* gc_strings(&runtime); */
 		printf("-------\nvariables:\n");
 		w_show_variables(&runtime, stdout);
 	}
-		
+
+	for(i = 0; i < nchkvars; i++) {
+		char *var, val[STRING_SIZE+1];
+		if(chkvars[i].op != GET) continue;
+		var = chkvars[i].var;
+		w_get_variable_string(&runtime, var, val, sizeof(val));
+		printf("%s = '%s'\n", var, val);
+	}
+
 	return 0;
 }

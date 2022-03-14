@@ -1973,6 +1973,68 @@ int w_show_variables(W_runtime *rt, FILE *dest) {
 	return 1;
 }
 
+W_value *w_get_variable(W_runtime *rt, const char *name) {
+	const W_bytecode_header *hdr = REAL_ADDR(rt->bc->rom, 0);
+	const char *meta = REAL_ADDR(rt->bc->rom, hdr->meta_offset);
+	const W_meta_header *metahdr = REAL_ADDR(rt->bc->rom, hdr->meta_offset);
+	w_ptr a = metahdr->vars;
+	while(a) {
+		W_variable_meta *var = REAL_ADDR(meta, a);
+		char *vname = REAL_ADDR(meta, var->name + sizeof(struct W_string_head));
+		W_value *val = &rt->variables[var->index];
+		if(!my_stricmp(vname, name))
+			return val;
+		a = var->next;
+	}
+	return NULL;
+}
+
+int w_set_variable_stringl(W_runtime *rt, const char *name, const char *str, size_t len) {
+	W_value *val = w_get_variable(rt, name);
+	if(val) {
+		char *buf;
+		val->v.sp = rt_alloc(rt, len + 1);
+		if(!val->v.sp) return 0;
+		buf = CHAR_PTR(val->v.sp);
+		val->type = WV_STR;
+		memcpy(buf, str, len);
+		buf[len] = '\0';
+		return 1;
+	}
+	return -1;
+}
+
+int w_set_variable_string(W_runtime *rt, const char *name, const char *str) {
+	return w_set_variable_stringl(rt, name, str, strlen(str));
+}
+
+int w_set_variable_number(W_runtime *rt, const char *name, w_int num) {
+	W_value *val = w_get_variable(rt, name);
+	if(val) {
+		val->type = WV_NUM;
+		val->v.n = num;
+		return 1;
+	}
+	return -1;
+}
+
+const char *w_get_variable_string(W_runtime *rt, const char *name, char buffer[], unsigned int bufsize) {
+	W_value *val = w_get_variable(rt, name);
+	if(val)
+		return w_as_string(rt, val, buffer, bufsize);
+	assert(bufsize);
+	buffer[0] = '\0';
+	return buffer;
+}
+
+w_int w_get_variable_number(W_runtime *rt, const char *name) {
+	W_value *val = w_get_variable(rt, name);
+	if(val)
+		return w_as_number(rt, val);
+	return 0;
+}
+
+
 int w_is_string(W_value *val) {
 	return val->type == WV_STR;
 }
@@ -2167,7 +2229,7 @@ static int bif_max(W_runtime *rt, int argc, W_value *argv) {
 /**
  * ## Conversion Functions
  *
- * ## `ASC(s)`
+ * ### `ASC(s)`
  * Returns the ASCII value of the first character in the string `s`
  */
 static int bif_asc(W_runtime *rt, int argc, W_value *argv) {
@@ -2600,7 +2662,11 @@ static int bif_ltail(W_runtime *rt, int argc, W_value *argv) {
 }
 
 /**
- * ## `GC()`
+ * ## Advanced Functions
+ * These functions have access to internal mechanisms of the interpreter
+ * and enables some advanced functionality.
+ *
+ * ### `GC()`
  * Invokes the garbage collector.
  *
  * Returns the number of bytes reclaimed.
@@ -2611,6 +2677,55 @@ static int bif_gc(W_runtime *rt, int argc, W_value *argv) {
 	(void)argv;
 	reclaimed = garbage_collect(rt);
 	return w_return_number(rt, reclaimed);
+}
+
+/**
+ * ### `VSET(varname, value)`
+ * Sets a variable named `varname` to `value`.
+ *
+ * For example, `VSET("var", "a value")` has the same effect as
+ * `var = "a value"`.
+ *
+ * It won't create variables that don't exist in the interpreter.
+ * For example, `VSET("newvar", 10)` won't create a variable named
+ * "newvar" if variable `newvar` isn't used somewhere in the script.
+ */
+static int bif_vset(W_runtime *rt, int argc, W_value *argv) {
+	char str[STRING_SIZE+1];
+	W_value *var;
+	if(argc != 2 || !w_is_string(&argv[0]))
+		return w_error("%u: VSET() expects a string and value argument", w_current_line(rt));
+	w_as_string(rt, &argv[0], str, sizeof(str));
+	var = w_get_variable(rt, str);
+	if(var)
+		*var = argv[1];
+	return 1;
+}
+
+/**
+ * ### `VGET(varname)`
+ * Retrieves the value of a varialbe named `varname`.
+ *
+ * For example, `PRINT VGET("var")` has the same effect as
+ * `PRINT var`.
+ *
+ * It returns "" if the variable is not defined.
+ */
+static int bif_vget(W_runtime *rt, int argc, W_value *argv) {
+	char str[STRING_SIZE+1];
+	W_value *var;
+	if(argc != 1 || !w_is_string(&argv[0]))
+		return w_error("%u: VGET() expects a string argument", w_current_line(rt));
+	w_as_string(rt, &argv[0], str, sizeof(str));
+	var = w_get_variable(rt, str);
+	if(var) {
+		if(w_is_string(var)) {
+			w_as_string(rt, &argv[1], str, sizeof(str));
+			return w_return_string(rt, str);
+		}
+		return w_return_number(rt, var->v.n);
+	}
+	return w_return_stringl(rt, "", 0);
 }
 
 void w_init_stdlib() {
@@ -2641,4 +2756,6 @@ void w_init_stdlib() {
 	w_add_function("LHEAD", bif_lhead);
 	w_add_function("LTAIL", bif_ltail);
 	w_add_function("GC", bif_gc);
+	w_add_function("VSET", bif_vset);
+	w_add_function("VGET", bif_vget);
 }
