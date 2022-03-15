@@ -14,7 +14,8 @@ The program is written to be portable, so it should be sufficient to
 copy these files into your project and compile them with your C compiler
 of choice.
 
-The default `Makefile` can build with either GCC or clang.
+`Makefile.gnu` is a makefile for GNU Make that can build with either GCC
+or clang.
 
 Makefiles are provided for some other specific platforms, as described
 below.
@@ -43,10 +44,6 @@ Amiga 500 environment configured for developing with Aztec C
 
 # TODO
 
-Maybe `w_debug_info` could be removed and line number information always
-added. WTS currently allows you to omit it because the line numbers add
-quite a bit of overhead to the compiled bytecode.
-
 API functions that rely on `FILE*` arguments should be reconsidered so
 that it could be used where filesystems are unavailable:
 
@@ -73,10 +70,14 @@ file which will format the document when viewed in a browser.
 # See Also
 
 * [Sneklang](https://sneklang.org/) - _Python-inspired language for
-embedded systems_ which is a more ambitious project than WTS.
+  embedded systems_ which is a more ambitious project than WTS.
 * [C Portability Lessons from Weird Machines][weird-machines] talks
-about some of the issues I encountered with the 68000 when I tried to
-port it to Amiga.
+  about some of the issues I encountered with the 68000 when I tried to
+  port it to Amiga.
+* Bob Nystrom's [lisp2-gc](https://github.com/munificent/lisp2-gc)
+  taught me how a mark-compact garbage collector works.
+  * See also his [Jasic](https://github.com/munificent/jasic) BASIC
+    interpreter in Java that inspired this one.
 
 [weird-machines]: https://begriffs.com/posts/2018-11-15-c-portability.html
 

@@ -177,7 +177,7 @@ int main(int argc, char *argv[]) {
 	}
 
 	for(i = 0; i < nchkvars; i++) {
-		char *var, val[STRING_SIZE+1];
+		char *var, val[W_STR_SIZE+1];
 		if(chkvars[i].op != GET) continue;
 		var = chkvars[i].var;
 		w_get_variable_string(&runtime, var, val, sizeof(val));
