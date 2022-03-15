@@ -33,17 +33,30 @@
 /**
  * ## Typedefs
  *
- * * `w_int` - Signed 16-bit integer
- * * `w_uint` - Unsigned 16-bit integer
- * * `w_ptr` - _Pointer_ type - an unsigned 16-bit integer index into either the VM's ROM or RAM
- * * `typedef enum {WV_NUM, WV_STR, WV_PTR} W_type` - Types of variables/constants stored in the interpreter
+ * `w_int`
+ * :    Signed 16-bit integer
+ * `w_uint`
+ * :    Unsigned 16-bit integer
+ * `w_ptr`
+ * :    _Pointer_ type - an unsigned 16-bit integer index into either the VM's ROM or RAM
+ * `typedef enum {WV_NUM, WV_DSTR, WV_CSTR, WV_PTR} W_type`
+ * :    Types of variables/constants stored in the interpreter.
+ *
+ *      `WV_NUM` is for numeric types.
+ *
+ *      `WV_DSTR` is for dynamic strings that are allocated in the interpreter's RAM and
+ *      is managed by the garbage collector. `WV_CSTR` is for constant strings in the
+ *      bytecode that are not garbage collected.
+ *
+ *      `WV_PTR` is a pointer type that is only used internally (It is actually a 16-bit
+ *      index into either the interpreter's RAM or ROM, depending on context).
  */
 
 typedef signed short   w_int;
 typedef unsigned short w_uint;
 typedef unsigned short w_ptr;
 
-typedef enum {WV_NUM, WV_STR, WV_PTR} W_type;
+typedef enum {WV_NUM, WV_DSTR, WV_CSTR, WV_PTR} W_type;
 
 /**
  * ## Structures
@@ -279,7 +292,7 @@ w_int w_as_number(W_runtime *rt, W_value *val);
  * * `int w_is_string(W_value *val)`
  * * `int w_is_number(W_value *val)`
  *
- * `w_is_number` returns 1 if a value `val` is a string (`WV_STR`),
+ * `w_is_number` returns 1 if a value `val` is a string (`WV_DSTR` or `WV_CSTR`),
  * `w_is_number` Returns 1 if a value `val` is a number (`WV_NUM`).
  * Both return 0 if the value is not the specific type.
  */

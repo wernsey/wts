@@ -1511,7 +1511,7 @@ static unsigned int garbage_collect(W_runtime *rt) {
 	printf("Step 0...\n");
 #endif
 	for(i = 0; i < count; i++) {
-		if(rt->variables[i].type == WV_STR) {
+		if(rt->variables[i].type == WV_DSTR) {
 			obj = REAL_ADDR(rt->ram, rt->variables[i].v.sp);
 			obj->mark = 0xFFFF;
 #if DEBUG_GC
@@ -1545,7 +1545,7 @@ static unsigned int garbage_collect(W_runtime *rt) {
 	printf("Step 2...\n");
 #endif
 	for(i = 0; i < count; i++) {
-		if(rt->variables[i].type == WV_STR) {
+		if(rt->variables[i].type == WV_DSTR) {
 			obj = REAL_ADDR(rt->ram, rt->variables[i].v.sp);
 			assert(obj->mark);
 #if DEBUG_GC
@@ -1704,24 +1704,10 @@ static int run(W_runtime *rt, w_ptr pc) {
 				break;
 
 			case I_PUSHS : {
-				char *str;
-				W_string_head *str_head;
-				str_head = REAL_ADDR(rt->meta, operand);
-				str = (char *)str_head + sizeof(struct W_string_head);
-
 				if(rt->sp == MAX_STACK)
 					return w_error("%u: stack overflow @%d", find_line(rt, pc), __LINE__);
-
-				/* Note to self: Always do the `type = WV_STR` _after_ the
-					rt_alloc() call, otherwise you might end up treating numbers
-					as strings if the GC gets invoked... */
-				stack[rt->sp].v.sp = rt_alloc(rt, str_head->len + 1);
-				stack[rt->sp].type = WV_STR;
-
-				if(!stack[rt->sp].v.sp) return 0;
-
-				strcpy(CHAR_PTR(stack[rt->sp].v.sp), str);
-
+				stack[rt->sp].type = WV_CSTR;
+				stack[rt->sp].v.sp = operand + sizeof(struct W_string_head);
 				rt->sp++;
 			} break;
 
@@ -1861,7 +1847,7 @@ static int run(W_runtime *rt, w_ptr pc) {
 				assert(strlen(c) == len);
 
 				stack[rt->sp].v.sp = rt_alloc(rt, len + 1);
-				stack[rt->sp].type = WV_STR;
+				stack[rt->sp].type = WV_DSTR;
 				if(!stack[rt->sp].v.sp) return 0;
 				strcpy(CHAR_PTR(stack[rt->sp].v.sp), c);
 
@@ -1960,7 +1946,7 @@ int w_show_variables(W_runtime *rt, FILE *dest) {
 
 		if(val->type == WV_NUM) {
 			fprintf(dest, "%-16s = %d\n", vname, w_as_number(rt, val));
-		} else if(val->type == WV_STR) {
+		} else if(val->type == WV_DSTR || val->type == WV_CSTR) {
 			fprintf(dest, "%-16s = \"", vname);
 			out_string(w_as_string(rt, val, buffer, sizeof(buffer)), dest);
 			fputs("\"\n", dest);
@@ -1994,7 +1980,7 @@ int w_set_variable_stringl(W_runtime *rt, const char *name, const char *str, siz
 		val->v.sp = rt_alloc(rt, len + 1);
 		if(!val->v.sp) return 0;
 		buf = CHAR_PTR(val->v.sp);
-		val->type = WV_STR;
+		val->type = WV_DSTR;
 		memcpy(buf, str, len);
 		buf[len] = '\0';
 		return 1;
@@ -2034,7 +2020,7 @@ w_int w_get_variable_number(W_runtime *rt, const char *name) {
 
 
 int w_is_string(W_value *val) {
-	return val->type == WV_STR;
+	return val->type == WV_DSTR || val->type == WV_CSTR;
 }
 
 const char *w_as_string(W_runtime *rt, W_value *val, char buffer[], unsigned int bufsize) {
@@ -2046,8 +2032,13 @@ const char *w_as_string(W_runtime *rt, W_value *val, char buffer[], unsigned int
 		snprintf(buffer, bufsize, "%d", val->v.n);
 #endif
 		return buffer;
+	} else if(val->type == WV_CSTR) {
+		/* TODO: The strncpy would be unneccessary if you can guarantee
+		that callers would use the return value and not the buffer */
+		char *str = REAL_ADDR(rt->meta, val->v.sp);
+		return strncpy(buffer, str, bufsize-1);
 	}
-	assert(val->type == WV_STR); /* We don't expect any WV_PTRs */
+	assert(val->type == WV_DSTR); /* We don't expect any WV_PTRs */
 	return strncpy(buffer, CHAR_PTR(val->v.sp), bufsize-1);
 }
 
@@ -2056,8 +2047,10 @@ int w_is_number(W_value *val) {
 }
 
 w_int w_as_number(W_runtime *rt, W_value *val) {
-	if(val->type == WV_STR) {
+	if(val->type == WV_DSTR) {
 		return atoi(CHAR_PTR(val->v.sp));
+	} else if(val->type == WV_CSTR) {
+		return atoi(REAL_ADDR(rt->meta, val->v.sp));
 	}
 	assert(val->type == WV_NUM);
 	return val->v.n;
@@ -2077,7 +2070,7 @@ int w_return_number(W_runtime *rt, w_int num) {
 int w_return_stringl(W_runtime *rt, const char *str, size_t len) {
 	char *dest;
 	rt->variables[0].v.sp = rt_alloc(rt, len + 1);
-	rt->variables[0].type = WV_STR;
+	rt->variables[0].type = WV_DSTR;
 	if(!rt->variables[0].v.sp)
 		return 0;
 	dest = REAL_ADDR(rt->ram, rt->variables[0].v.sp + sizeof(struct HeapObj));
@@ -2108,7 +2101,7 @@ static int bif_print(W_runtime *rt, int argc, W_value *argv) {
 	for(i = 0; i < argc; i++) {
 		if(argv[i].type == WV_NUM) {
 			printf("%d", w_as_number(rt, &argv[i]));
-		} else if(argv[i].type == WV_STR) {
+		} else if(argv[i].type == WV_DSTR || argv[i].type == WV_CSTR) {
 			fputs(w_as_string(rt, &argv[i], buffer, sizeof(buffer)), stdout);
 		}
 	}
