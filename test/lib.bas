@@ -3,14 +3,14 @@ print max(8, 3, 6, -5, 7, -4, 2, 8, 13, 3, 4, 7)
 
 print asc('A'), " ", chr(65)
 
-X = "Hello World"
+X = "Hello World abc XYZ"
 print len(X)
 print ucase(X)
 print lcase(X)
 
 print '* LEFT ...: "',left(X, 5), '"'
-print '* RIGHT ..: "', right(X, 5), '"'
-print '* MID ....: "', mid(X, 4, 5), '"'
+print '* RIGHT ..: "', right(X, 3), '"'
+print '* MID ....: "', mid(X, 7, 5), '"'
 
 print '* LEFT ...: "',left(X, 25), '"'
 print '* RIGHT ..: "', right(X, 25), '"'

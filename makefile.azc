@@ -1,4 +1,5 @@
 # Makefile for Aztec C (version 5.0a) on Amiga
+# Invoke with `make -f makefile.azc`
 # https://archive.org/details/Manx_Aztec_C_Compiler_1986_Manx_Software_Systems/page/n113/mode/2up
 
 #if DEBUG

@@ -277,9 +277,17 @@ void w_init_stdlib();
  *
  * `w_as_string` retrieves a value as a C-string.
  *
- * The string value is copied into `buffer`, whose size is passed through `bufsize`.
- * The buffer must have at least `W_STR_SIZE+1` bytes available to ensure it will
- * be able to hold any string in the interpreter.
+ * The `buffer` is used for temporarily storing the string value in certain circumstances:
+ * If the value is a number, the string conversion will be stored in the buffer;
+ * If the value is a _dynamic string_ then it will be copied into `buffer` so that
+ * a subsequent garbage collection does not corrupt it.
+ *
+ * (_Constant string_ values are not copied to the buffer so don't rely on the return
+ * value of `w_as_string` to be `buffer`)
+ *
+ * The size of `buffer` must be passed through `bufsize`. The buffer must have at
+ * least `W_STR_SIZE+1` bytes available to ensure it will be able to hold any string
+ * in the interpreter.
  *
  * `w_as_number` retrieves a value as a `w_int` number.
  */
@@ -309,16 +317,21 @@ int w_is_number(W_value *val);
  * * `int w_return_number(W_runtime *rt, w_int num)`
  * * `int w_return_stringl(W_runtime *rt, const char *str, size_t len)`
  * * `int w_return_string(W_runtime *rt, const char *str)`
+ * * `char *w_return_alloc(W_runtime *rt, size_t len)`
  *
  * `w_return_val` sets the return value of a function to a `W_value`.
  * `w_return_number` sets it to a number. `w_return_stringl` and
  * `w_return_string` sets it to a string value - the first form is for
  * when the length is known, the second will compute the length.
+ *
+ * `w_return_alloc` allocates `len` bytes for a string return
+ * value, but doesn't fill it. It returns `NULL` on error.
  */
 int w_return_val(W_runtime *rt, W_value *val);
 int w_return_number(W_runtime *rt, w_int num);
 int w_return_stringl(W_runtime *rt, const char *str, size_t len);
 int w_return_string(W_runtime *rt, const char *str);
+char *w_return_alloc(W_runtime *rt, size_t len);
 
 /**
  * ### Handling errors

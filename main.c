@@ -177,10 +177,11 @@ int main(int argc, char *argv[]) {
 	}
 
 	for(i = 0; i < nchkvars; i++) {
-		char *var, val[W_STR_SIZE+1];
+		char *var, buf[W_STR_SIZE+1];
+		const char *val;
 		if(chkvars[i].op != GET) continue;
 		var = chkvars[i].var;
-		w_get_variable_string(&runtime, var, val, sizeof(val));
+		val = w_get_variable_string(&runtime, var, buf, sizeof(buf));
 		printf("%s = '%s'\n", var, val);
 	}
 
