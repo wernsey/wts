@@ -47,10 +47,7 @@ Amiga 500 environment configured for developing with Aztec C
 API functions that rely on `FILE*` arguments should be reconsidered so
 that it could be used where filesystems are unavailable:
 
-* Functions like `w_show_info()` and `w_show_variables()` shouldn't
-  take a `FILE*` as argument, but rather an _output function_ and `void *`
-  so that you can have more control over where the output goes.
-* Likewise, `w_compile_file()` could be supplemented by a function that
+* `w_compile_file()` could be supplemented by a function that
   takes a _input function_ and `void*` to have more control over where
   the input comes from.
 * Ditto for `w_save_bytecode()` and `w_load_bytecode()`, although those
@@ -77,7 +74,7 @@ file which will format the document when viewed in a browser.
 * Bob Nystrom's [lisp2-gc](https://github.com/munificent/lisp2-gc)
   taught me how a mark-compact garbage collector works.
   * See also his [Jasic](https://github.com/munificent/jasic) BASIC
-    interpreter in Java that inspired this one.
+    interpreter in Java that partially inspired this one.
 
 [weird-machines]: https://begriffs.com/posts/2018-11-15-c-portability.html
 

@@ -77,10 +77,34 @@ typedef struct W_meta_header {
 #define REAL_ADDR(area,ptr) ((void*)&area[ptr])
 
 static void default_error_fun(const char *e) {
-	fprintf(stderr, "error: %s\n", e);
+	fputs("error: ", stderr);
+	fputs(e, stderr);
+	fputc('\n', stderr);
+	fflush(stderr);
 }
 
-void (*w_error_fun)(const char *) = default_error_fun;
+W_output_fun w_error_fun = default_error_fun;
+
+static void default_print_fun(const char *str) {
+	fputs(str, stdout);
+	fflush(stdout);
+}
+W_output_fun w_print_fun = default_print_fun;
+
+int w_printf(const char *fmt, ...) {
+    char buffer[256];
+	va_list arg;
+    va_start(arg, fmt);
+#if defined(__TURBOC__) || defined(AZTEC_C)
+    vsprintf(buffer, fmt, arg);
+#else
+	vsnprintf(buffer, sizeof buffer, fmt, arg);
+#endif
+    va_end(arg);
+	assert(strlen(buffer) < 256);
+	w_print_fun(buffer);
+	return 0;
+}
 
 int w_error(const char *fmt, ...) {
     char buffer[256];
@@ -1030,26 +1054,34 @@ int w_compile_file(W_bytecode *bc, FILE *file) {
 	return compile_pass(bc, reader);
 }
 
-static void out_string(const char *s, FILE *f) {
+static void out_string(const char *s) {
+	char buffer[W_STR_SIZE], *o = buffer;
 	while(*s) {
 		switch(*s) {
-			case '\a': fputs("\\a", f); break;
-			case '\b': fputs("\\b", f); break;
-			case 0x1B: fputs("\\e", f); break;
-			case '\f': fputs("\\f", f); break;
-			case '\n': fputs("\\n", f); break;
-			case '\r': fputs("\\r", f); break;
-			case '\t': fputs("\\t", f); break;
-			case '\v': fputs("\\v", f); break;
-			case '\\': fputs("\\\\", f); break;
-			case '"': fputs("\\\"", f); break;
-			default: fputc(*s, f); break;
+			case '\a': *(o++) = '\\'; *(o++) = 'a'; break;
+			case '\b': *(o++) = '\\'; *(o++) = 'b'; break;
+			case 0x1B: *(o++) = '\\'; *(o++) = 'e'; break;
+			case '\f': *(o++) = '\\'; *(o++) = 'f'; break;
+			case '\n': *(o++) = '\\'; *(o++) = 'n'; break;
+			case '\r': *(o++) = '\\'; *(o++) = 'r'; break;
+			case '\t': *(o++) = '\\'; *(o++) = 't'; break;
+			case '\v': *(o++) = '\\'; *(o++) = 'v'; break;
+			case '\\': *(o++) = '\\'; *(o++) = '\\'; break;
+			case '"': *(o++) = '\\'; *(o++) = '"'; break;
+			default: *(o++) = *s; break;
 		}
 		s++;
+		if(o - buffer >= W_STR_SIZE - 10) {
+			*o = '\0';
+			w_print_fun(buffer);
+			o = buffer;
+		}
 	}
+	*o = '\0';
+	w_print_fun(buffer);
 }
 
-static void dump_bytecode(const W_bytecode *bc, FILE *dest) {
+static void dump_bytecode(const W_bytecode *bc) {
 	w_ptr p = 0, a;
 	w_uint opcode, operand = 0;
 
@@ -1059,176 +1091,176 @@ static void dump_bytecode(const W_bytecode *bc, FILE *dest) {
 	W_meta_header *metahdr = REAL_ADDR(bc->rom, hdr->meta_offset);
 
 	while(p < hdr->code_size) {
-		fprintf(dest, "  %04X ", p);
+		w_printf("  %04X ", p);
 		opcode = decode(code, &p, &operand);
 		switch(opcode) {
-			case I_NOP : fprintf(dest, "NOP\n"); break;
+			case I_NOP : w_printf("NOP\n"); break;
 
-			case I_END : fprintf(dest, "END\n"); break;
+			case I_END : w_printf("END\n"); break;
 
-			case I_PUSHN  : fprintf(dest, "%-8s %-4d\n", "PUSHN", (w_int)operand); break;
+			case I_PUSHN  : w_printf("%-8s %-4d\n", "PUSHN", (w_int)operand); break;
 			case I_PUSHS :
-				fprintf(dest, "%-8s %04X ; \"", "PUSHS", operand);
-				out_string(meta + operand + sizeof(struct W_string_head), dest);
-				fputs("\"\n", dest);
+				w_printf("%-8s %04X ; \"", "PUSHS", operand);
+				out_string(meta + operand + sizeof(struct W_string_head));
+				w_print_fun("\"\n");
 				break;
 			case I_PUSHV :
-				fprintf(dest, "%-8s %-4d ; ", "PUSHV", operand);
+				w_printf("%-8s %-4d ; ", "PUSHV", operand);
 				if(operand) {
 					a = metahdr->vars;
 					while(a) {
 						W_variable_meta *var = REAL_ADDR(meta, a);
 						char *vname = REAL_ADDR(meta, var->name + sizeof(struct W_string_head));
 						if(var->index == operand) {
-							out_string(vname, dest);
+							out_string(vname);
 							break;
 						}
 						a = var->next;
 					}
-					fputs("\n", dest);
+					w_print_fun("\n");
 				} else
-					fputs("return value\n", dest);
+					w_print_fun("return value\n");
 
 				break;
 			case I_POPV :
-				fprintf(dest, "%-8s %-4d ; ", "POPV", operand);
+				w_printf("%-8s %-4d ; ", "POPV", operand);
 				a = metahdr->vars;
 				while(a) {
 					W_variable_meta *var = REAL_ADDR(meta, a);
 					if(var->index == operand) {
 						char *vname = REAL_ADDR(meta, var->name + sizeof(struct W_string_head));
-						out_string(vname, dest);
+						out_string(vname);
 						break;
 					}
 					a = var->next;
 				}
-				fputs("\n", dest);
+				w_print_fun("\n");
 				break;
 
 			case I_JMP  :
-				fprintf(dest, "%-8s %04X\n", "JMP", operand);
+				w_printf("%-8s %04X\n", "JMP", operand);
 				break;
 			case I_GOTO  :
-				fprintf(dest, "%-8s %04X ; ", "GOTO", operand);
+				w_printf("%-8s %04X ; ", "GOTO", operand);
 				a = metahdr->labels;
 				while(a) {
 					W_label *label = REAL_ADDR(meta, a);
 					if(label->dest == operand) {
 						char *vname = REAL_ADDR(meta, label->name + sizeof(struct W_string_head));
-						out_string(vname, dest);
+						out_string(vname);
 						break;
 					}
 					a = label->next;
 				}
-				fputs("\n", dest);
+				w_print_fun("\n");
 				break;
 			case I_GOSUB  :
-				fprintf(dest, "%-8s %04X ; ", "GOSUB", operand);
+				w_printf("%-8s %04X ; ", "GOSUB", operand);
 				a = metahdr->labels;
 				while(a) {
 					W_label *label = REAL_ADDR(meta, a);
 					if(label->dest == operand) {
 						char *vname = REAL_ADDR(meta, label->name + sizeof(struct W_string_head));
-						out_string(vname, dest);
+						out_string(vname);
 						break;
 					}
 					a = label->next;
 				}
-				fputs("\n", dest);
+				w_print_fun("\n");
 				break;
-			case I_RET : fprintf(dest, "RET\n"); break;
+			case I_RET : w_printf("RET\n"); break;
 			case I_JZ  :
-				fprintf(dest, "%-8s %04X\n", "JZ", operand);
+				w_printf("%-8s %04X\n", "JZ", operand);
 				break;
 			case I_CALL  :
-				fprintf(dest, "%-8s %04X ; %s\n", "CALL", operand, functions[operand].name);
+				w_printf("%-8s %04X ; %s\n", "CALL", operand, functions[operand].name);
 				break;
-			case I_ADD :   fprintf(dest, "%-8s\n", "ADD"); break;
-			case I_SUB :   fprintf(dest, "%-8s\n", "SUB"); break;
-			case I_MUL :   fprintf(dest, "%-8s\n", "MUL"); break;
-			case I_DIV :   fprintf(dest, "%-8s\n", "DIV"); break;
-			case I_MOD :   fprintf(dest, "%-8s\n", "MOD"); break;
-			case I_CAT :   fprintf(dest, "%-8s\n", "CAT"); break;
-			case I_AND :   fprintf(dest, "%-8s\n", "AND"); break;
-			case I_OR  :   fprintf(dest, "%-8s\n", "OR"); break;
-			case I_NOT :   fprintf(dest, "%-8s\n", "NOT"); break;
-			case I_CMPEQ : fprintf(dest, "%-8s\n", "CMPEQ"); break;
-			case I_CMPLT : fprintf(dest, "%-8s\n", "CMPLT"); break;
-			case I_CMPLE : fprintf(dest, "%-8s\n", "CMPLE"); break;
+			case I_ADD :   w_printf("%-8s\n", "ADD"); break;
+			case I_SUB :   w_printf("%-8s\n", "SUB"); break;
+			case I_MUL :   w_printf("%-8s\n", "MUL"); break;
+			case I_DIV :   w_printf("%-8s\n", "DIV"); break;
+			case I_MOD :   w_printf("%-8s\n", "MOD"); break;
+			case I_CAT :   w_printf("%-8s\n", "CAT"); break;
+			case I_AND :   w_printf("%-8s\n", "AND"); break;
+			case I_OR  :   w_printf("%-8s\n", "OR"); break;
+			case I_NOT :   w_printf("%-8s\n", "NOT"); break;
+			case I_CMPEQ : w_printf("%-8s\n", "CMPEQ"); break;
+			case I_CMPLT : w_printf("%-8s\n", "CMPLT"); break;
+			case I_CMPLE : w_printf("%-8s\n", "CMPLE"); break;
 		}
 	}
 }
 
-void w_show_info(W_bytecode *bc, FILE *dest) {
+void w_show_info(W_bytecode *bc) {
 	w_ptr a;
 
 	const W_bytecode_header *hdr = REAL_ADDR(bc->rom, 0);
 	const char *meta = REAL_ADDR(bc->rom, hdr->meta_offset);
 	W_meta_header *metahdr = REAL_ADDR(bc->rom, hdr->meta_offset);
 
-	fprintf(dest, "Header Data ....:\n");
+	w_printf("Header Data ....:\n");
 
-	fprintf(dest, " * Code Offset .: %u\n", hdr->code_offset);
-	fprintf(dest, " * Code Size ...: %u bytes\n", hdr->code_size);
-	fprintf(dest, " * Meta Offset .: %u\n", hdr->meta_offset);
-	fprintf(dest, " * Meta Size ...: %u bytes\n", hdr->meta_size);
+	w_printf(" * Code Offset .: %u\n", hdr->code_offset);
+	w_printf(" * Code Size ...: %u bytes\n", hdr->code_size);
+	w_printf(" * Meta Offset .: %u\n", hdr->meta_offset);
+	w_printf(" * Meta Size ...: %u bytes\n", hdr->meta_size);
 
-	fprintf(dest, "Code space .....: %u bytes\n", hdr->meta_offset - hdr->code_offset);
+	w_printf("Code space .....: %u bytes\n", hdr->meta_offset - hdr->code_offset);
 
-	dump_bytecode(bc, dest);
+	dump_bytecode(bc);
 
-	fprintf(dest, "Meta Data ......: %u bytes\n", hdr->meta_size);
+	w_printf("Meta Data ......: %u bytes\n", hdr->meta_size);
 
-	fprintf(dest, " * Strings .....: %04X\n", metahdr->strings);
-	fprintf(dest, " * Vars ........: %04X (%u)\n", metahdr->vars, metahdr->nvars);
-	fprintf(dest, " * Labels ......: %04X\n", metahdr->labels);
-	fprintf(dest, " * Lines .......: %04X\n", metahdr->lines);
+	w_printf(" * Strings .....: %04X\n", metahdr->strings);
+	w_printf(" * Vars ........: %04X (%u)\n", metahdr->vars, metahdr->nvars);
+	w_printf(" * Labels ......: %04X\n", metahdr->labels);
+	w_printf(" * Lines .......: %04X\n", metahdr->lines);
 
 	if(metahdr->strings) {
 		w_ptr slen = 0, n = 0;
-		fprintf(dest, "Strings ........:\n");
+		w_printf("Strings ........:\n");
 		a = metahdr->strings;
 		while(a) {
 			W_string_head *head = REAL_ADDR(meta, a);
-			fprintf(dest, "  %04X: %-3d \"", a, head->len);
+			w_printf("  %04X: %-3d \"", a, head->len);
 			slen += head->len;
 			a += sizeof(struct W_string_head);
-			out_string(meta + a, dest);
-			fputs("\"\n", dest);
+			out_string(meta + a);
+			w_print_fun("\"\n");
 			a = head->next;
 			n++;
 		}
-		fprintf(dest, "  * Total length ....: %u + %u + %u bytes \n", slen, n, n * (unsigned short)sizeof(struct W_string_head));
+		w_printf("  * Total length ....: %u + %u + %u bytes \n", slen, n, n * (unsigned short)sizeof(struct W_string_head));
 	}
 
 	if(metahdr->vars) {
-		fprintf(dest, "Variables ......: %u\n", metahdr->nvars);
+		w_printf("Variables ......: %u\n", metahdr->nvars);
 		a = metahdr->vars;
 		while(a) {
 			W_variable_meta *var = REAL_ADDR(meta, a);
 			char *vname = REAL_ADDR(meta, var->name + sizeof(struct W_string_head));
-			fprintf(dest, "  %04X: %-16s @ %d\n", a, vname, var->index);
+			w_printf("  %04X: %-16s @ %d\n", a, vname, var->index);
 			a = var->next;
 		}
 	}
 
 	if(metahdr->labels) {
-		fprintf(dest, "Labels .........:\n");
+		w_printf("Labels .........:\n");
 		a = metahdr->labels;
 		while(a) {
 			W_label *label = REAL_ADDR(meta, a);
 			char *vname = REAL_ADDR(meta, label->name);
-			fprintf(dest, "  %04X: %-16s => %04X\n", a, vname + sizeof(struct W_string_head), label->dest);
+			w_printf("  %04X: %-16s => %04X\n", a, vname + sizeof(struct W_string_head), label->dest);
 			a = label->next;
 		}
 	}
 
 	if(metahdr->lines) {
-		fprintf(dest, "Lines ..........:\n");
+		w_printf("Lines ..........:\n");
 		a = metahdr->lines;
 		while(a) {
 			W_line_number *line = REAL_ADDR(meta, a);
-			fprintf(dest, "  %04X: Line %u at %04X\n", a, line->line, line->dest);
+			w_printf("  %04X: Line %u at %04X\n", a, line->line, line->dest);
 			a = line->next;
 		}
 	}
@@ -1324,16 +1356,16 @@ static void fix_endianess(W_bytecode *bc) {
 	hdr->meta_offset = fix_uint(hdr->meta_offset);
 	hdr->meta_size = fix_uint(hdr->meta_size);
 
-	/*fprintf(dest, "Sizeofs:\n");
-	fprintf(dest, " * W_variable_meta ..: %u\n", (w_uint)sizeof(struct W_variable_meta));
-	fprintf(dest, " * W_string_head ....: %u\n", (w_uint)sizeof(struct W_string_head));
-	fprintf(dest, " * W_label ..........: %u\n", (w_uint)sizeof(struct W_label));
-	fprintf(dest, " * W_line_number ....: %u\n", (w_uint)sizeof(struct W_line_number));
+	/*w_printf("Sizeofs:\n");
+	w_printf(" * W_variable_meta ..: %u\n", (w_uint)sizeof(struct W_variable_meta));
+	w_printf(" * W_string_head ....: %u\n", (w_uint)sizeof(struct W_string_head));
+	w_printf(" * W_label ..........: %u\n", (w_uint)sizeof(struct W_label));
+	w_printf(" * W_line_number ....: %u\n", (w_uint)sizeof(struct W_line_number));
 
-	fprintf(dest, "hdr->code_offset @ %u\n", hdr->code_offset);
-	fprintf(dest, "hdr->code_size   = %u\n", hdr->code_size);
-	fprintf(dest, "hdr->meta_offset @ %u\n", hdr->meta_offset);
-	fprintf(dest, "hdr->meta_size   = %u\n", hdr->meta_size);*/
+	w_printf("hdr->code_offset @ %u\n", hdr->code_offset);
+	w_printf("hdr->code_size   = %u\n", hdr->code_size);
+	w_printf("hdr->meta_offset @ %u\n", hdr->meta_offset);
+	w_printf("hdr->meta_size   = %u\n", hdr->meta_size);*/
 
 	meta = REAL_ADDR(bc->rom, hdr->meta_offset);
 	metahdr = REAL_ADDR(bc->rom, hdr->meta_offset);
@@ -1345,39 +1377,35 @@ static void fix_endianess(W_bytecode *bc) {
 	metahdr->lines = fix_uint(metahdr->lines);
 
 	/*
-	fprintf(dest, "Code size ......: %u bytes\n", hdr->meta_offset - hdr->code_offset);
-	fprintf(dest, "Meta size ......: %u bytes\n", hdr->meta_size);
+	w_printf("Code size ......: %u bytes\n", hdr->meta_offset - hdr->code_offset);
+	w_printf("Meta size ......: %u bytes\n", hdr->meta_size);
 
-	fprintf(dest, "Strings @ %u\n", metahdr->strings);
-	fprintf(dest, "Vars    @ %u (%u)\n", metahdr->vars, metahdr->nvars);
-	fprintf(dest, "Labels  @ %u\n", metahdr->labels);
-	fprintf(dest, "Lines   @ %u\n", metahdr->lines);
+	w_printf("Strings @ %u\n", metahdr->strings);
+	w_printf("Vars    @ %u (%u)\n", metahdr->vars, metahdr->nvars);
+	w_printf("Labels  @ %u\n", metahdr->labels);
+	w_printf("Lines   @ %u\n", metahdr->lines);
 	*/
 
 	if(metahdr->strings) {
 		w_ptr slen = 0, n = 0;
-		/*fprintf(dest, "Strings ........:\n");*/
+		/*w_printf("Strings ........:\n");*/
 		a = metahdr->strings;
 		while(a) {
 			W_string_head *head = REAL_ADDR(meta, a);
 			head->next = fix_uint(head->next);
 
-			/*fprintf(dest, "  %04X: %-3d %04X \"", a, head->len, head->next);*/
+			/*w_printf("  %04X: %-3d %04X \"", a, head->len, head->next);*/
 			slen += head->len;
 			a += sizeof(struct W_string_head);
-
-			/*out_string(meta + a, dest);
-			fputs("\"\n", dest);*/
-
 			a = head->next;
 
 			n++;
 		}
-		/*fprintf(dest, "  * Total length ....: %u + %u + %u bytes \n", slen, n, n * (unsigned short)sizeof(struct W_string_head));*/
+		/*w_printf("  * Total length ....: %u + %u + %u bytes \n", slen, n, n * (unsigned short)sizeof(struct W_string_head));*/
 	}
 
 	if(metahdr->vars) {
-		/*fprintf(dest, "Variables ......: %u\n", metahdr->nvars);*/
+		/*w_printf("Variables ......: %u\n", metahdr->nvars);*/
 		a = metahdr->vars;
 		while(a) {
 			/*char *vname;*/
@@ -1386,13 +1414,13 @@ static void fix_endianess(W_bytecode *bc) {
 			var->index = fix_uint(var->index);
 			var->next = fix_uint(var->next);
 			/*vname = REAL_ADDR(meta, var->name + sizeof(struct W_string_head));
-			fprintf(dest, "  %04X: %-16s @ %d\n", a, vname, var->index);*/
+			w_printf("  %04X: %-16s @ %d\n", a, vname, var->index);*/
 			a = var->next;
 		}
 	}
 
 	if(metahdr->labels) {
-		/*fprintf(dest, "Labels .........:\n");*/
+		/*w_printf("Labels .........:\n");*/
 		a = metahdr->labels;
 		while(a) {
 			/*char *vname;*/
@@ -1401,13 +1429,13 @@ static void fix_endianess(W_bytecode *bc) {
 			label->dest = fix_uint(label->dest);
 			label->next = fix_uint(label->next);
 			/*vname = REAL_ADDR(meta, label->name);
-			fprintf(dest, "  %04X: %-16s => %04X\n", a, vname + sizeof(struct W_string_head), label->dest);*/
+			w_printf("  %04X: %-16s => %04X\n", a, vname + sizeof(struct W_string_head), label->dest);*/
 			a = label->next;
 		}
 	}
 
 	if(metahdr->lines) {
-		/*fprintf(dest, "Lines ..........:\n");*/
+		/*w_printf("Lines ..........:\n");*/
 		a = metahdr->lines;
 		while(a) {
 			W_line_number *line = REAL_ADDR(meta, a);
@@ -1415,7 +1443,7 @@ static void fix_endianess(W_bytecode *bc) {
 			line->dest = fix_uint(line->dest);
 			line->next = fix_uint(line->next);
 
-			/*fprintf(dest, "  %04X: Line %u at %04X\n", a, line->line, line->dest);*/
+			/*w_printf("  %04X: Line %u at %04X\n", a, line->line, line->dest);*/
 			a = line->next;
 		}
 	}
@@ -1526,17 +1554,17 @@ static unsigned int garbage_collect(W_runtime *rt) {
 	count = rt->nvars + rt->sp;
 
 #if DEBUG_GC
-	printf("Garbage collecting... (%u + %u = %u)\n", rt->nvars, rt->sp, count);
+	w_printf("Garbage collecting... (%u + %u = %u)\n", rt->nvars, rt->sp, count);
 
 	/* Step 0: Mark all the reachable strings... */
-	printf("Step 0...\n");
+	w_printf("Step 0...\n");
 #endif
 	for(i = 0; i < count; i++) {
 		if(rt->variables[i].type == WV_DSTR) {
 			obj = REAL_ADDR(rt->ram, rt->variables[i].v.sp);
 			obj->mark = 0xFFFF;
 #if DEBUG_GC
-			printf("Marked [%d]: %04X => %04X\n", i, rt->variables[i].v.sp, obj->mark);
+			w_printf("Marked [%d]: %04X => %04X\n", i, rt->variables[i].v.sp, obj->mark);
 #endif
 		}
 	}
@@ -1544,7 +1572,7 @@ static unsigned int garbage_collect(W_runtime *rt) {
 
 	/* Step 1: Compute the forwarding pointer */
 #if DEBUG_GC
-	printf("Step 1...\n");
+	w_printf("Step 1...\n");
 #endif
 	addr = rt->heap;
 	bump = rt->heap;
@@ -1554,7 +1582,7 @@ static unsigned int garbage_collect(W_runtime *rt) {
 			obj->mark = bump;
 			bump += obj->size;
 #if DEBUG_GC
-			printf("Computed: %04X => %04X (%d)\n", addr, obj->mark, obj->size);
+			w_printf("Computed: %04X => %04X (%d)\n", addr, obj->mark, obj->size);
 #endif
 		}
 		addr += obj->size;
@@ -1563,14 +1591,14 @@ static unsigned int garbage_collect(W_runtime *rt) {
 
 	/* Step 2: Update the pointers */
 #if DEBUG_GC
-	printf("Step 2...\n");
+	w_printf("Step 2...\n");
 #endif
 	for(i = 0; i < count; i++) {
 		if(rt->variables[i].type == WV_DSTR) {
 			obj = REAL_ADDR(rt->ram, rt->variables[i].v.sp);
 			assert(obj->mark);
 #if DEBUG_GC
-			printf("Updating [%d]: %04X => %04X\n", i, rt->variables[i].v.sp, obj->mark);
+			w_printf("Updating [%d]: %04X => %04X\n", i, rt->variables[i].v.sp, obj->mark);
 #endif
 			rt->variables[i].v.sp = obj->mark;
 		}
@@ -1578,14 +1606,14 @@ static unsigned int garbage_collect(W_runtime *rt) {
 
 	/* Step 3: Move the objects */
 #if DEBUG_GC
-	printf("Step 3...\n");
+	w_printf("Step 3...\n");
 #endif
 	addr = rt->heap;
 	while(addr < rt->bump) {
 		obj = REAL_ADDR(rt->ram, addr);
 		if(obj->mark) {
 #if DEBUG_GC
-			printf("Moving: %04X => %04X\n", addr, obj->mark);
+			w_printf("Moving: %04X => %04X\n", addr, obj->mark);
 #endif
 			assert(!(obj->mark & 0x1));
 			dest = REAL_ADDR(rt->ram, obj->mark);
@@ -1599,9 +1627,9 @@ static unsigned int garbage_collect(W_runtime *rt) {
 	rt->bump = bump;
 
 #if DEBUG_GC
-	printf("New bump: %04X\n", rt->bump);
+	w_printf("New bump: %04X\n", rt->bump);
 	gc_debug_strings(rt);
-	printf("Garbage collecting done. %u bytes reclaimed\n", initial - rt->bump);
+	w_printf("Garbage collecting done. %u bytes reclaimed\n", initial - rt->bump);
 #endif
 	return initial - rt->bump;
 }
@@ -1617,7 +1645,7 @@ static w_ptr rt_alloc(W_runtime *rt, w_uint size) {
 	if(rt->bump + tsize > W_MAX_RAM) {
 		unsigned int bytes = garbage_collect(rt);
 #if DEBUG_GC
-		printf("*** Garbage collected %u bytes\n", bytes);
+		w_printf("*** Garbage collected %u bytes\n", bytes);
 		fflush(stdout);
 #else
 		(void)bytes;
@@ -1951,7 +1979,7 @@ int w_gosub(W_runtime *rt, const char *sub) {
 	return rv;
 }
 
-int w_show_variables(W_runtime *rt, FILE *dest) {
+int w_show_variables(W_runtime *rt) {
 	w_ptr a;
 	char buffer[W_STR_SIZE+1];
 	const W_bytecode *bc = rt->bc;
@@ -1966,11 +1994,11 @@ int w_show_variables(W_runtime *rt, FILE *dest) {
 		W_value *val = &rt->variables[var->index];
 
 		if(val->type == WV_NUM) {
-			fprintf(dest, "%-16s = %d\n", vname, w_as_number(rt, val));
+			w_printf("%-16s = %d\n", vname, w_as_number(rt, val));
 		} else if(val->type == WV_DSTR || val->type == WV_CSTR) {
-			fprintf(dest, "%-16s = \"", vname);
-			out_string(w_as_string(rt, val, buffer, sizeof(buffer)), dest);
-			fputs("\"\n", dest);
+			w_printf("%-16s = \"", vname);
+			out_string(w_as_string(rt, val, buffer, sizeof(buffer)));
+			w_print_fun("\"\n");
 		}
 
 		a = var->next;
@@ -2127,16 +2155,14 @@ static int bif_print(W_runtime *rt, int argc, W_value *argv) {
 	char buffer[W_STR_SIZE+1];
 	for(i = 0; i < argc; i++) {
 		if(argv[i].type == WV_NUM) {
-			printf("%d", w_as_number(rt, &argv[i]));
+			w_printf("%d", w_as_number(rt, &argv[i]));
 		} else if(argv[i].type == WV_DSTR || argv[i].type == WV_CSTR) {
-			fputs(w_as_string(rt, &argv[i], buffer, sizeof buffer), stdout);
+			w_print_fun(w_as_string(rt, &argv[i], buffer, sizeof buffer));
 		}
 	}
-	/* FIXME: The presence of these two lines causes a Guru Meditation on Amiga with the test/call.bas file,
-	and I can't explain why. I thought that somewhere something out of bounds gets written to stdout corrupting it,
-	but removing the the fputs() above doesn't change anything. */
-	fputs("\n", stdout);
-	fflush(stdout);
+	/* FIXME: The Amiga version had a Guru Meditation right here if you
+	run the test/call.bas script. */
+	w_print_fun("\n");
 	return 1;
 }
 
@@ -2151,8 +2177,9 @@ static int bif_input(W_runtime *rt, int argc, W_value *argv) {
 	const char *prompt = "INPUT> ";
 	if(argc > 0)
 		prompt = w_as_string(rt, &argv[0], buffer, sizeof(buffer));
-	fputs(prompt, stdout);
-	fflush(stdout);
+	w_print_fun(prompt);
+
+	/* TODO: I need to abstract away the `fgets()` - What if you don't have a stdin? */
 	if(!fgets(buffer, sizeof buffer, stdin))
 		return w_error("%u: unable to read input: %s", w_current_line(rt), strerror(errno));
 

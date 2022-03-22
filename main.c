@@ -110,7 +110,7 @@ int main(int argc, char *argv[]) {
 	}
 
 	if(info)
-		w_show_info(&bytecodes, stdout);
+		w_show_info(&bytecodes);
 
 	if(cfile) {
 		if(!w_save_bytecode(&bytecodes, cfile)) {
@@ -173,7 +173,7 @@ int main(int argc, char *argv[]) {
 	if(variables) {
 		/* gc_strings(&runtime); */
 		printf("-------\nvariables:\n");
-		w_show_variables(&runtime, stdout);
+		w_show_variables(&runtime);
 	}
 
 	for(i = 0; i < nchkvars; i++) {

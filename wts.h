@@ -1,10 +1,13 @@
 #ifndef WTS_H
 #define WTS_H
 
-
 /**
  *  **WTS - What the script!?**
  */
+
+#ifdef __cplusplus
+extern "C" {
+#endif
 
 /**
  * # Definitions
@@ -118,13 +121,31 @@ typedef struct W_runtime {
 extern int w_debug_info;
 
 /**
- * ## `extern void (*w_error_fun)(const char *)`
+ * ## Output functions
  *
- * Function used for error reporting. It takes a string as argument.
+ * ```c
+ * typedef void (*W_output_fun)(const char *);
+ * extern W_output_fun w_print_fun;
+ * extern W_output_fun w_error_fun;
+ * int w_printf(const char *fmt, ...);
+ * ```
  *
- * The default just writes the argument to `stderr`
+ * `w_print_fun` is a pointer to a function that will be used for
+ * printing text. `w_error_fun` is a pointer to a function that
+ * will be used for error reporting.
+ *
+ * WTS provides default implementations for `w_print_fun` and
+ * `w_error_fun` that just writes the text to `stdout` and `stderr`
+ * respectively.
+ *
+ * `w_printf` writes `printf`-style formatted text through
+ * `w_print_fun`.
  */
-extern void (*w_error_fun)(const char *);
+typedef void (*W_output_fun)(const char *);
+extern W_output_fun w_print_fun;
+extern W_output_fun w_error_fun;
+
+int w_printf(const char *fmt, ...);
 
 /**
  * # API functions
@@ -132,7 +153,7 @@ extern void (*w_error_fun)(const char *);
  *
  * * `int w_compile_string(W_bytecode *bc, const char *str)`
  * * `int w_compile_file(W_bytecode *bc, FILE *file)`
- * * `void w_show_info(W_bytecode *bc, FILE *dest)`
+ * * `void w_show_info(W_bytecode *bc)`
  *
  * `w_compile_string`and `w_compile_file` compiles a script from a string `str`
  * or a file `file`, respectively, and stores the compiled bytecode in `bc`.
@@ -140,11 +161,11 @@ extern void (*w_error_fun)(const char *);
  * They return 1 on success and 0 on failure, in which case the error message
  * would be written through `w_error()`.
  *
- * `w_show_info` writes information about compiled bytecode to the file `dest`
+ * `w_show_info` writes information about compiled bytecode tthrough `w_print_fun`
  */
 int w_compile_string(W_bytecode *bc, const char *str);
 int w_compile_file(W_bytecode *bc, FILE *file);
-void w_show_info(W_bytecode *bc, FILE *dest);
+void w_show_info(W_bytecode *bc);
 
 /**
  * ## Saving and loading bytecode
@@ -169,7 +190,7 @@ int w_load_bytecode(W_bytecode *bc, const char *filename);
  * * `int w_init_runtime(W_runtime *rt, W_bytecode *bc)`
  * * `int w_execute(W_runtime *rt)`
  * * `int w_gosub(W_runtime *rt, const char *sub)`
- * * `int w_show_variables(W_runtime *rt, FILE *dest)`
+ * * `int w_show_variables(W_runtime *rt)`
  *
  * A `W_runtime` object is required to store the variables and stack and
  * of the virtual machine. It is initialised through `w_init_runtime`, which
@@ -186,12 +207,12 @@ int w_load_bytecode(W_bytecode *bc, const char *filename);
  * or 1 on success.
  *
  * `w_show_variables` will print the names and values of all the variables in
- * the runtime to `dest`.
+ * the runtime through the print function `w_print_fun`.
  */
 int w_init_runtime(W_runtime *rt, W_bytecode *bc);
 int w_execute(W_runtime *rt);
 int w_gosub(W_runtime *rt, const char *sub);
-int w_show_variables(W_runtime *rt, FILE *dest);
+int w_show_variables(W_runtime *rt);
 
 /**
  * ### Getting variables from the interpreter
@@ -354,5 +375,9 @@ char *w_return_alloc(W_runtime *rt, size_t len);
  */
 int w_error(const char *fmt, ...);
 w_uint w_current_line(W_runtime *rt);
+
+#ifdef __cplusplus
+} /* extern "C" */
+#endif
 
 #endif
