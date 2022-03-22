@@ -4,7 +4,7 @@
 # Run like so:
 # $ ./wts -s foo=bar -s bar=1234 -s fred -v test/setvar.bas
 # or
-# $ ./wts.exe -r foo -r bar -r baz test/setvar.bas
+# $ ./wts -r foo -r bar -r baz test/setvar.bas
 
 print "foo = ", foo
 print "bar = ", bar
@@ -12,17 +12,30 @@ print "baz = ", baz
 print "fred = ", fred
 
 vara = 1306
+varb = ''
 
-variable = 'vara'
+# `@vara` is syntactic sugar for saying `"VARA"`
+# Using it with the `VSET` and `VGET` functions
+# gives you something akin to pointer symantics. 
+
+variable = @vara
 print 'VGET: ', variable, ' = ', vget(variable)
-variable = 'varb'
+variable = @varb
 print 'VGET: ', variable, ' = ', vget(variable)
 
-VSET('vara', 'a string')
-VSET('varb', 503)
+VSET(@vara, 'a string')
+VSET(@varb, 503)
 
 print 'VSET: vara: ', vara
 print 'VSET: varb: ', varb
 
+call @subroutine
+
 foo = "This is foo"
 bar = 12001
+
+end
+
+subroutine:
+	print "inside subroutine"
+	return

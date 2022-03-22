@@ -39,7 +39,7 @@ bSub:
 	call "csub"
 	call "csub"
 	print "Back inside another sub"
-	end
+	return
 	
 cSub:
 	print "Inside the third sub"

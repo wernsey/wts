@@ -72,9 +72,14 @@ print "* '", ladd('a','b  '), "'"
 print "* '", ladd('a','  b  '), "'"
 print "* '", ladd('a;','b'), "'"
 print "* '", ladd('a',''), "'"
+print "* '", ladd('a','', 'c'), "'"
 print "* '", ladd('a;',''), "'"
+print "* '", ladd('a;','', 'c'), "'"
 print "* '", ladd('a;b','c'), "'"
 print "* '", ladd('a; b ; c ','d   '), "'"
+
+print "* '", ladd('a; b ; c ','d   ', '  e ', 'f', 123), "'"
+print "* '", ladd('','a', 'b', 'c', 'd   ', '  e ', 'f', 123), "'"
 
 print "LDEL() tests:"
 print "* '", LDEL('a;b;c',1), "'"
@@ -107,5 +112,8 @@ print "* '", LSET('aaaaa;;ccccc;', 2, 'XX '), "'"
 print "* '", LSET('aaaaa;;ccccc;', 3, 'XX'), "'"
 print "* '", LSET('aaaaa;bbbbb;ccccc;', 2, ''), "'"
 print "* '", LSET('aaaaa;  XXXX  ;ccccc;', 2, 'bbbb'), "'"
+print "* '", LSET(';;;', 1, '---'), "'"
+print "* '", LSET(';;;', 2, '---'), "'"
+print "* '", LSET(';;;', 3, '---'), "'"
 
 

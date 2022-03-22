@@ -33,6 +33,9 @@ That is, the total number of functions that can be registered through `w_add_fun
 */
 #define MAX_FUNCTIONS	64
 
+/* Operators recognised by the lexer */
+#define OPERATORS "+-*/&()=<>,;:@"
+
 int w_debug_info = 1;
 
 /* The functions that can be called by the interpreter.
@@ -83,7 +86,11 @@ int w_error(const char *fmt, ...) {
     char buffer[256];
 	va_list arg;
     va_start(arg, fmt);
+#if defined(__TURBOC__) || defined(AZTEC_C)
     vsprintf(buffer, fmt, arg);
+#else
+	vsnprintf(buffer, sizeof buffer, fmt, arg);
+#endif
     va_end(arg);
 	assert(strlen(buffer) < 256);
 	w_error_fun(buffer);
@@ -434,9 +441,6 @@ static w_ptr set_label(Parser *parser, w_ptr name, w_ptr dest) {
 	return label_ptr;
 }
 
-/* Operators recognised by the lexer */
-#define OPERATORS "+-*/&()=<>,;:"
-
 static int get_token(Parser *parser) {
 	int c, i, k;
 
@@ -485,15 +489,15 @@ static int get_token(Parser *parser) {
 		unget_char(parser);
 		parser->lexeme[parser->lpos] = '\0';
 		return TT_INT;
-	} else if(isalpha(c)) {
+	} else if(isalpha(c) || c == '$' || c == '_') {
 		struct Keyword key, *kw;
 		parser->lpos = 0;
-		while(isalnum(c) || c == '$') {
+		while(isalnum(c) || c == '$' || c == '_') {
 			if(parser->lpos >= W_STR_SIZE) {
 				w_error("%u: token too big", parser->line);
 				return TT_ERROR;
 			}
-			parser->lexeme[parser->lpos++] = (c >= 'a' && c <= 'z') ? c & ~32 : c;
+			parser->lexeme[parser->lpos++] = toupper(c);
 			c = get_char(parser);
 		}
 		unget_char(parser);
@@ -530,9 +534,14 @@ static int get_token(Parser *parser) {
 				return TT_ERROR;
 				}
 				switch(c) {
+					case 'a' : parser->lexeme[parser->lpos++] = '\a'; break;
+					case 'b' : parser->lexeme[parser->lpos++] = '\b'; break;
+					case 'e' : parser->lexeme[parser->lpos++] = 0x1B; break;
+					case 'f' : parser->lexeme[parser->lpos++] = '\f'; break;
 					case 'n' : parser->lexeme[parser->lpos++] = '\n'; break;
 					case 'r' : parser->lexeme[parser->lpos++] = '\r'; break;
 					case 't' : parser->lexeme[parser->lpos++] = '\t'; break;
+					case 'v' : parser->lexeme[parser->lpos++] = '\v'; break;
 					default : parser->lexeme[parser->lpos++] = c; break;
 				}
 			} else {
@@ -601,16 +610,23 @@ static int expect(Parser *parser, unsigned char s) {
 static int parse_expr(Parser *parser);
 
 static int parse_atom(Parser *parser) {
+	w_ptr a;
 	if(accept(parser, TT_INT)) {
 		w_int value = atoi(parser->lexeme);
 		EMIT_OPR(parser, I_PUSHN, value);
 	} else if(accept(parser, TT_STR)) {
-		w_ptr a = intern_string(parser, parser->lexeme, parser->lpos);
+		a = intern_string(parser, parser->lexeme, parser->lpos);
+		if(a == EMIT_ERROR) return 0;
+		EMIT_PTR(parser, I_PUSHS, a);
+	} else if(accept(parser, '@')) {
+		if(!accept(parser, TT_ID))
+			return w_error("%u: Identifier expected after @", parser->line);
+		a = intern_string(parser, parser->lexeme, parser->lpos);
 		if(a == EMIT_ERROR) return 0;
 		EMIT_PTR(parser, I_PUSHS, a);
 	} else if(accept(parser, TT_ID)) {
 		W_variable_meta *var;
-		w_ptr a = get_variable(parser, parser->lexeme);
+		a = get_variable(parser, parser->lexeme);
 		if(!a) return 0;
 		var = REAL_ADDR(parser->meta, a);
 		EMIT_PTR(parser, I_PUSHV, var->index);
@@ -1017,9 +1033,14 @@ int w_compile_file(W_bytecode *bc, FILE *file) {
 static void out_string(const char *s, FILE *f) {
 	while(*s) {
 		switch(*s) {
+			case '\a': fputs("\\a", f); break;
+			case '\b': fputs("\\b", f); break;
+			case 0x1B: fputs("\\e", f); break;
+			case '\f': fputs("\\f", f); break;
 			case '\n': fputs("\\n", f); break;
 			case '\r': fputs("\\r", f); break;
 			case '\t': fputs("\\t", f); break;
+			case '\v': fputs("\\v", f); break;
 			case '\\': fputs("\\\\", f); break;
 			case '"': fputs("\\\"", f); break;
 			default: fputc(*s, f); break;
@@ -2108,12 +2129,12 @@ static int bif_print(W_runtime *rt, int argc, W_value *argv) {
 		if(argv[i].type == WV_NUM) {
 			printf("%d", w_as_number(rt, &argv[i]));
 		} else if(argv[i].type == WV_DSTR || argv[i].type == WV_CSTR) {
-			fputs(w_as_string(rt, &argv[i], buffer, sizeof(buffer)), stdout);
+			fputs(w_as_string(rt, &argv[i], buffer, sizeof buffer), stdout);
 		}
 	}
-	/* FIXME: The presence of these two lines causes 
-	a Guru Meditation with the test/call.bas file, and
-	I can't explain why */
+	/* FIXME: The presence of these two lines causes a Guru Meditation on Amiga with the test/call.bas file,
+	and I can't explain why. I thought that somewhere something out of bounds gets written to stdout corrupting it,
+	but removing the the fputs() above doesn't change anything. */
 	fputs("\n", stdout);
 	fflush(stdout);
 	return 1;
@@ -2160,7 +2181,8 @@ static int bif_iif(W_runtime *rt, int argc, W_value *argv) {
  * `CALL(subroutine, [mustExist=1])`
  * :   Calls a subroutine named `subroutine`.
  *
- *     `CALL("sub")` is equivalent to `GOSUB sub`.
+ *     `CALL("sub")` is equivalent to `GOSUB sub`, though with a slight performance
+ *     penalty
  *
  *     If the `mustExist` parameter is 1 (the default) then `CALL()` will cause
  *     an error if the subroutine doesn't exist. If it is 0 then `CALL()` will
@@ -2521,7 +2543,7 @@ static int bif_lget(W_runtime *rt, int argc, W_value *argv) {
 
 /**
  * `LSET(list, n, value)`
- * :   Sets the `n`'th item in a list to the `value`.
+ * :   Sets the `n`'th item in a list to `value`.
  */
 static int bif_lset(W_runtime *rt, int argc, W_value *argv) {
 	w_uint ctr = 0;
@@ -2563,45 +2585,51 @@ static int bif_lset(W_runtime *rt, int argc, W_value *argv) {
 }
 
 /**
- * `LADD(list, item)`
- * :   Adds an `item` to the end of a list.
+ * `LADD(list, item...)`
+ * :   Adds one or more `item`s to the end of a list.
  */
 static int bif_ladd(W_runtime *rt, int argc, W_value *argv) {
 	const char *str, *elem;
 	char buffer[W_STR_SIZE+1], cvrt[W_STR_SIZE+1], lbuf[W_STR_SIZE+1];
 	size_t alen, blen, len;
+	int i;
 
-	if(argc != 2 || !w_is_string(&argv[0]))
-		return w_error("%u: LADD() expects a string and an item as arguments", w_current_line(rt));
+	if(argc < 2 || !w_is_string(&argv[0]))
+		return w_error("%u: LADD() expects a string and items as arguments", w_current_line(rt));
 	str = w_as_string(rt, &argv[0], lbuf, sizeof(lbuf));
-	elem = w_as_string(rt, &argv[1], cvrt, sizeof cvrt);
-
-	while(isspace(elem[0])) elem++;
-
-	if(!str[0])
-		return w_return_string(rt, elem);
-
 	alen = strlen(str);
-	blen = strlen(elem);
-
 	if(alen > 0 && str[alen - 1] == ';')
 		alen--;
-
-	while(blen > 0 && isspace(elem[blen - 1]))
-		blen--;
-
-	if(blen == 0) {
-		elem = ";";
-		blen = 1;
-	}
-
-	len = alen + blen + 1;
-	if(len >= sizeof(buffer))
-		return w_error("%u: LADD() result is too long", w_current_line(rt));
-
 	memcpy(buffer, str, alen);
-	memcpy(buffer + alen, ";", 1);
-	memcpy(buffer + alen + 1, elem, blen);
+
+	for(i = 1; i < argc; i++) {
+		elem = w_as_string(rt, &argv[i], cvrt, sizeof cvrt);
+		while(isspace(elem[0])) elem++;
+		blen = strlen(elem);
+		while(blen > 0 && isspace(elem[blen - 1]))
+			blen--;
+
+		if(blen == 0 && i == argc-1) {
+			/* edge case for adding an empty item to the end */
+			elem = ";";
+			blen = 1;
+		}
+
+		len = alen + blen + 1;
+		if(len >= sizeof(buffer))
+			return w_error("%u: LADD() result is too long", w_current_line(rt));
+
+		if(alen) {
+			memcpy(buffer + alen, ";", 1);
+			memcpy(buffer + alen + 1, elem, blen);
+			alen += blen + 1;
+		} else {
+			/* adding to empty list */
+			memcpy(buffer, elem, blen);
+			alen = blen;
+		}
+		buffer[alen] = '\0';
+	}
 
 	return w_return_stringl(rt, buffer, len);
 }
@@ -2629,7 +2657,10 @@ static int bif_ldel(W_runtime *rt, int argc, W_value *argv) {
 		if(ctr == n) {
 			len = start - list;
 			memcpy(buffer, list, len);
-			strcpy(buffer + len, str + 1);
+			if(str[0])
+				strcpy(buffer + len, str + 1);
+			else
+				buffer[len] = '\0';
 			assert(strlen(buffer) < W_STR_SIZE);
 			return w_return_string(rt, buffer);
 		}
@@ -2701,11 +2732,10 @@ static int bif_gc(W_runtime *rt, int argc, W_value *argv) {
  * :   Sets a variable named `varname` to `value`.
  *
  *     For example, `VSET("var", "a value")` has the same effect as
- *     `var = "a value"`.
+ *     `var = "a value"`, though with a slight performance penalty.
  *
- *     It won't create variables that don't exist in the interpreter.
- *     For example, `VSET("newvar", 10)` won't create a variable named
- *     "newvar" if variable `newvar` isn't used somewhere in the script.
+ *     If there's no variable named "var" in the interpreter then
+ *     it has no effect.
  */
 static int bif_vset(W_runtime *rt, int argc, W_value *argv) {
 	char buffer[W_STR_SIZE+1];
@@ -2725,7 +2755,7 @@ static int bif_vset(W_runtime *rt, int argc, W_value *argv) {
  * :   Retrieves the value of a varialbe named `varname`.
  *
  *     For example, `PRINT VGET("var")` has the same effect as
- *     `PRINT var`.
+ *     `PRINT var`, though with a slight performance penalty.
  *
  *     It returns "" if the variable is not defined.
  */
