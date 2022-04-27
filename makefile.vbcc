@@ -1,0 +1,43 @@
+# GNU Make Makefile for cross-compiling for Amiga using VBCC
+CC=vc +kick13
+
+thisfile = $(word $(words $(MAKEFILE_LIST)),$(MAKEFILE_LIST))
+
+CFLAGS=
+LDFLAGS=
+
+# Add your source files here:
+SOURCES=wts.c main.c getopt.c
+OBJECTS=$(SOURCES:.c=.o)
+
+EXECUTABLE=wts
+
+ifeq ($(BUILD),debug)
+# Debug
+CFLAGS +=-O0 -g -stack-check
+LDFLAGS +=-g -stack-check
+else
+# Release mode
+CFLAGS +=-O2 -DNDEBUG
+LDFLAGS += -s
+endif
+
+all: $(EXECUTABLE)
+
+debug:
+	@make -f $(thisfile) BUILD=debug
+
+$(EXECUTABLE): $(OBJECTS)
+	$(CC) $(LDFLAGS) $(OBJECTS) -o $@
+
+.c.o:
+	$(CC) $(CFLAGS) -c $< -o $@
+
+wts.o: wts.c wts.h
+main.o: main.c getopt.h wts.h
+getopt.o: getopt.c
+
+.PHONY : clean
+
+clean:
+	-rm -f *.o $(EXECUTABLE) *.asm

@@ -36,11 +36,14 @@ I've only used it under [DOSBox][].
 
 `makefile.azc` is for building on Aztec C (5.0a) on an Amiga 500.
 
-Use the command line `make -f makefile.azc` to buid it.
+Use the command line `make -f makefile.azc` to build it.
 
 I followed this video's instructions to get an emulated
 Amiga 500 environment configured for developing with Aztec C
 <https://youtu.be/UwKPB9Kz9rE>
+
+`makefile.vbcc` is for cross-compiling with VBCC. This video
+explains how to set up a VBCC environment: <https://youtu.be/vFV0oEyY92I>
 
 # TODO
 

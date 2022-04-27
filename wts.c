@@ -2135,12 +2135,6 @@ static int bif_print(W_runtime *rt, int argc, W_value *argv) {
             w_print_fun(w_as_string(rt, &argv[i], buffer, sizeof buffer));
         }
     }
-    /* FIXME: The Amiga version had a Guru Meditation right here if you
-    run the test/call.bas script.
-    Seemingly at random locations
-    #00000004.00C1F470
-    #00000003.00C1FE08
-    */
     w_print_fun("\n");
     return 1;
 }
