@@ -91,7 +91,6 @@ static void default_error_fun(const char *e) {
     fputc('\n', stderr);
     fflush(stderr);
 }
-
 W_output_fun w_error_fun = default_error_fun;
 
 static void default_print_fun(const char *str) {
@@ -99,6 +98,8 @@ static void default_print_fun(const char *str) {
     fflush(stdout);
 }
 W_output_fun w_print_fun = default_print_fun;
+
+int (*W_rand_fun)() = rand;
 
 int w_printf(const char *fmt, ...) {
     char buffer[256];
@@ -2134,6 +2135,7 @@ static int bif_print(W_runtime *rt, int argc, W_value *argv) {
         } else if(argv[i].type == WV_DSTR || argv[i].type == WV_CSTR) {
             w_print_fun(w_as_string(rt, &argv[i], buffer, sizeof buffer));
         }
+        if(i < argc-1) w_print_fun(" ");
     }
     w_print_fun("\n");
     return 1;
@@ -2177,6 +2179,80 @@ static int bif_iif(W_runtime *rt, int argc, W_value *argv) {
         return w_return_val(rt, &argv[2]);
 }
 
+/*
+    TODO: Perhaps, SQL-like COALESCE() and IFNULL() functions to complement IIF()
+*/
+
+/**
+ * `MIN(v1,v2,v3,...)`
+ * :   Returns the smallest value among its arguments `v1`, `v2`, `v3`, etc
+ */
+static int bif_min(W_runtime *rt, int argc, W_value *argv) {
+    int i;
+    w_int min = 0x7FFF, n;
+    for(i = 0; i < argc; i++) {
+        n = w_as_number(rt, &argv[i]);
+        if(n < min)
+            min = n;
+    }
+    return w_return_number(rt, min);
+}
+
+/**
+ * `MAX(v1,v2,v3,...)`
+ * :   Returns the largest value among its arguments `v1`, `v2`, `v3`, etc
+ */
+static int bif_max(W_runtime *rt, int argc, W_value *argv) {
+    int i;
+    w_int max = (w_int)0xFFFF, n;
+    for(i = 0; i < argc; i++) {
+        n = w_as_number(rt, &argv[i]);
+        if(n > max)
+            max = n;
+    }
+    return w_return_number(rt, max);
+}
+
+/**
+ * `ABS(n)`
+ * :   Returns the absolute value of `n`
+ */
+static int bif_abs(W_runtime *rt, int argc, W_value *argv) {
+    w_int n;
+    if(argc < 1)
+        return w_error("%u: ABS() expects a numeric argument", w_current_line(rt));
+    n = w_as_number(rt, &argv[0]);
+    return w_return_number(rt, n < 0 ? -n : n);
+}
+
+/**
+ * `RND([M, N])`
+ * :   Returns a random number.
+ *
+ *     `RND()` returns a number from 1 to 100.
+ *     `RND(N)` returns a number from 1 to `N`.
+ *     `RND(M,N)` returns a number from `M` to `N`.
+ */
+static int bif_rnd(W_runtime *rt, int argc, W_value *argv) {
+    w_int v, m = 1, n = 100, d;
+    assert(W_rand_fun);
+    v = W_rand_fun();
+    if(argc == 1) {
+        n = w_as_number(rt, &argv[0]);
+    } else if(argc == 2) {
+        m = w_as_number(rt, &argv[0]);
+        n = w_as_number(rt, &argv[1]);
+    } else if(argc > 2)
+        return w_error("RND() expects at most two parameters");
+
+    d = n - m + 1;
+    if(d <= 1)
+        return w_error("Parameters to RND(M,N) must satisfy N > M");
+    v = (v % d) + m;
+
+    return w_return_number(rt, v);
+}
+
 /**
  * `CALL(subroutine, [mustExist=1])`
  * :   Calls a subroutine named `subroutine`.
@@ -2217,36 +2293,6 @@ static int bif_error(W_runtime *rt, int argc, W_value *argv) {
     if(argc)
         return w_error("%u: %s", w_current_line(rt), w_as_string(rt, &argv[0], buffer, sizeof(buffer)));
     return w_error("%u: ?", w_current_line(rt));
-}
-
-/**
- * `MIN(v1,v2,v3,...)`
- * :   Returns the smallest value among its arguments `v1`, `v2`, `v3`, etc
- */
-static int bif_min(W_runtime *rt, int argc, W_value *argv) {
-    int i;
-    w_int min = 0x7FFF, n;
-    for(i = 0; i < argc; i++) {
-        n = w_as_number(rt, &argv[i]);
-        if(n < min)
-            min = n;
-    }
-    return w_return_number(rt, min);
-}
-
-/**
- * `MAX(v1,v2,v3,...)`
- * :   Returns the largest value among its arguments `v1`, `v2`, `v3`, etc
- */
-static int bif_max(W_runtime *rt, int argc, W_value *argv) {
-    int i;
-    w_int max = (w_int)0xFFFF, n;
-    for(i = 0; i < argc; i++) {
-        n = w_as_number(rt, &argv[i]);
-        if(n > max)
-            max = n;
-    }
-    return w_return_number(rt, max);
 }
 
 /**
@@ -2453,6 +2499,39 @@ static int bif_instr(W_runtime *rt, int argc, W_value *argv) {
     if(f)
         return w_return_number(rt, (f - s) + 1);
     return w_return_number(rt, 0);
+}
+
+/**
+ * `MATCH(str,pattern)`
+ * :   Matches a string `str` against the wildcard string `pattern`.
+ */
+static int match(const char *str, const char *pattern) {
+    /* Simplified from Rich Salz' matcher. See:
+    https://en.wikipedia.org/wiki/Wildmat
+    */
+    for(;*pattern; str++, pattern++) {
+        if(*pattern == '*') {
+            while(*++pattern == '*');
+            if(!*pattern)
+                return 1;
+            while(*str)
+                if(match(str++, pattern))
+                    return 1;
+            return 0;
+        } else if(*pattern != '?' && *str != *pattern)
+            return 0;
+    }
+    return !*str;
+}
+
+static int bif_match(W_runtime *rt, int argc, W_value *argv) {
+    const char *s, *f;
+    char haystack[W_STR_SIZE+1], needle[W_STR_SIZE+1];
+    if(argc < 2)
+        return w_return_number(rt, 0);
+    s = w_as_string(rt, &argv[0], haystack, sizeof(haystack));
+    f = w_as_string(rt, &argv[1], needle, sizeof(needle));
+    return w_return_number(rt, match(s, f));
 }
 
 /**
@@ -2812,6 +2891,8 @@ void w_init_stdlib() {
     w_add_function("INPUT", bif_input);
     w_add_function("MIN", bif_min);
     w_add_function("MAX", bif_max);
+    w_add_function("ABS", bif_abs);
+    w_add_function("RND", bif_rnd);
     w_add_function("ASC", bif_asc);
     w_add_function("CHR", bif_chr);
     w_add_function("STR", bif_str);
@@ -2824,6 +2905,7 @@ void w_init_stdlib() {
     w_add_function("MID", bif_mid);
     w_add_function("TRIM", bif_trim);
     w_add_function("INSTR", bif_instr);
+    w_add_function("MATCH", bif_match);
     w_add_function("IIF", bif_iif);
     w_add_function("CALL", bif_call);
     w_add_function("LLEN", bif_llen);
@@ -2838,3 +2920,11 @@ void w_init_stdlib() {
     w_add_function("VSET", bif_vset);
     w_add_function("VGET", bif_vget);
 }
+
+/*
+TODO: an advanced library with access to some more functions...
+void w_init_advlib() {
+    w_add_function("SYSTEM", bif_system);
+    w_add_function("GETENV", bif_getenv);
+}
+*/

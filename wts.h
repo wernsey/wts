@@ -128,6 +128,17 @@ typedef struct W_runtime {
 extern int w_debug_info;
 
 /**
+ * ```c
+ * extern int (*W_rand_fun)();
+ * ```
+ *
+ * The function that will be used to generate random numbers for the
+ * `RND()` built-in function. The default will just use `rand()` from
+ * the C library.
+ */
+extern int (*W_rand_fun)();
+
+/**
  * ## Output functions
  *
  * ```c
