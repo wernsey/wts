@@ -75,6 +75,9 @@ file which will format the document when viewed in a browser.
   taught me how a mark-compact garbage collector works.
   * See also his [Jasic](https://github.com/munificent/jasic) BASIC
     interpreter in Java that partially inspired this one.
+* <https://github.com/slviajero/tinybasic> - A small BASIC interpreter
+  for embedded devices, based on the original [TinyBASIC][] from
+  DrDobbs' Journal.
 
 [weird-machines]: https://begriffs.com/posts/2018-11-15-c-portability.html
-
+[TinyBASIC]: https://en.wikipedia.org/wiki/Tiny_BASIC

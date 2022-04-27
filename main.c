@@ -27,8 +27,8 @@ static void usage(const char *name, FILE *f) {
 	fprintf(f, " -g sub     : Gosub to subroutine `sub` and execute it\n");
 	fprintf(f, " -s var=val : Sets variable `var` to value `val` before executing\n");
 	fprintf(f, " -r var     : Retrieves variable `var` after executing\n");
-	fprintf(f, " -v         : show Variables' contents after executing\n");
-	fprintf(f, " -V         : Verbose output\n");
+	fprintf(f, " -u         : dUmp variables' contents after executing\n");
+	fprintf(f, " -v         : Verbose output\n");
 	fprintf(f, " -h         : displays this Help message\n");
 }
 
@@ -49,7 +49,7 @@ int main(int argc, char *argv[]) {
 	struct {char *var; enum {SET, GET} op; } chkvars[MAX_CHK_VARS];
 	int nchkvars = 0;
 
-	while ((c = getopt(argc, argv, "b:c:DEivVg:s:r:h")) != -1)
+	while ((c = getopt(argc, argv, "b:c:DEiuvg:s:r:h")) != -1)
 		switch (c) {
 			case 'b': bfile = optarg; break;
 			case 'c': cfile = optarg; break;
@@ -73,8 +73,8 @@ int main(int argc, char *argv[]) {
 				chkvars[nchkvars].op = c == 's' ? SET : GET;
 				nchkvars++;
 				break;
-			case 'v': variables = 1; break;
-			case 'V': verbose++; break;
+			case 'u': variables = 1; break;
+			case 'v': verbose++; break;
 			case 'h': usage(argv[0], stdout); return 0;
 			case '?':
 			default: usage(argv[0], stderr); return 1;

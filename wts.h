@@ -114,9 +114,16 @@ typedef struct W_runtime {
 /**
  * # Global variables
  *
- * ## `extern int w_debug_info`
+ * ```c
+ * extern int w_debug_info;
+ * ```
  *
- * If non-zero (default) the compiler will add line number information
+ * If non-zero (default) the compiler will add line number information.
+ *
+ * Line number information increases the size of the bytecode, but
+ * it is required by the `w_current_line()` function (described in
+ * the Handling errors subsection below) to provide accurate error
+ * messages.
  */
 extern int w_debug_info;
 
@@ -140,6 +147,9 @@ extern int w_debug_info;
  *
  * `w_printf` writes `printf`-style formatted text through
  * `w_print_fun`.
+ *
+ * `w_error_fun` is used by the the `w_error()` function described
+ * in the Handling errors subsection
  */
 typedef void (*W_output_fun)(const char *);
 extern W_output_fun w_print_fun;
@@ -288,7 +298,7 @@ typedef int (*W_function)(W_runtime *rt, int argc, W_value *argv);
 
 int w_add_function(const char *name, W_function fun);
 
-void w_init_stdlib();
+void w_init_stdlib(void);
 
 /**
  * ### Getting function arguments
@@ -356,7 +366,7 @@ char *w_return_alloc(W_runtime *rt, size_t len);
 
 /**
  * ### Handling errors
- * Built-in functions can use these functions to
+ * Built-in functions can use these functions to handle errors:
  *
  * * `int w_error(const char *fmt, ...)`
  * * `w_uint w_current_line(W_runtime *rt)`

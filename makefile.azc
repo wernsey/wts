@@ -12,18 +12,14 @@ LFLAGS= -T -W
 
 OBJ=wts.o main.o getopt.o
 
-all: wts
-
-.c.o:
-	cc $(CFLAGS) -a $*.c
-	as -l $*.asm
-
 wts: $(OBJ)
 	ln $(LFLAGS) $(OBJ) -lc -o wts
 
+.c.o:
+	cc $(CFLAGS) -O $@ -H$*.sf $*.c
+
 clean:
 	-delete #?.o
-	-delete #?.asm #?.sym #?.lst
 	-delete wts
 
 getopt.o: getopt.c
