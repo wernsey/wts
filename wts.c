@@ -25,8 +25,17 @@ around for a while longer, given its complexity */
 
 /* I like to have the `Parser` object a local variable of the `compile_pass()` function
 to keep things nicely reentrant, but some compilers don't like allocating such large
-objects on the stack, so define this to make it a static global variable. */
-#define GLOBAL_PARSER
+objects on the stack, so define this to make it a static global variable.
+
+VBCC has a way to specify a larger stack size. See
+http://www.ibaug.de/vbcc/doc/vbcc_11.html#amiga_002dstack
+or the end of this document:
+http://www.jeacle.ie/pub/articles/vbcc/kj-vbcc.pdf
+
+*/
+#ifndef W_REENTRANT
+#  define W_REENTRANT 0
+#endif
 
 /* The maximum number of functions that the interpreter can handle.
 That is, the total number of functions that can be registered through `w_add_function()`
@@ -954,7 +963,10 @@ static int fix_gotos(W_bytecode *bc) {
 			w_error("%u: %s to undefined label '%s'", find_line_meta(meta, p), opcode == I_GOTO ? "GOTO" : "GOSUB", name);
 			return 0;
 		}
-next:	(void)0;
+next:
+#ifndef __VBCC__
+		(void)0;
+#endif
 	}
 	return 1;
 }
@@ -981,10 +993,6 @@ static void init_parser(Parser *parser, struct input_reader *reader) {
 	parser->nvars = 1; /* The var at index 0 is for the return value of functions */
 }
 
-#if defined(GLOBAL_PARSER)
-static Parser parser;
-#endif
-
 static int compile_pass(W_bytecode *bc, struct input_reader *reader) {
 	int sym;
 
@@ -992,9 +1000,12 @@ static int compile_pass(W_bytecode *bc, struct input_reader *reader) {
 	W_bytecode_header *hdr;
 	W_meta_header *metahdr;
 
-#if !defined(GLOBAL_PARSER)
+#if W_REENTRANT
 	Parser parser;
+#else
+	static Parser parser;
 #endif
+
 	init_parser(&parser, reader);
 
 	sym = next_sym(&parser);
@@ -1345,7 +1356,6 @@ static void fix_bytecode(const W_bytecode *bc) {
 }
 
 static void fix_endianess(W_bytecode *bc) {
-	/*FILE *dest = stdout;*/
 	w_ptr a;
 	W_bytecode_header *hdr = REAL_ADDR(bc->rom, 0);
 	char *meta;
@@ -1356,17 +1366,6 @@ static void fix_endianess(W_bytecode *bc) {
 	hdr->meta_offset = fix_uint(hdr->meta_offset);
 	hdr->meta_size = fix_uint(hdr->meta_size);
 
-	/*w_printf("Sizeofs:\n");
-	w_printf(" * W_variable_meta ..: %u\n", (w_uint)sizeof(struct W_variable_meta));
-	w_printf(" * W_string_head ....: %u\n", (w_uint)sizeof(struct W_string_head));
-	w_printf(" * W_label ..........: %u\n", (w_uint)sizeof(struct W_label));
-	w_printf(" * W_line_number ....: %u\n", (w_uint)sizeof(struct W_line_number));
-
-	w_printf("hdr->code_offset @ %u\n", hdr->code_offset);
-	w_printf("hdr->code_size   = %u\n", hdr->code_size);
-	w_printf("hdr->meta_offset @ %u\n", hdr->meta_offset);
-	w_printf("hdr->meta_size   = %u\n", hdr->meta_size);*/
-
 	meta = REAL_ADDR(bc->rom, hdr->meta_offset);
 	metahdr = REAL_ADDR(bc->rom, hdr->meta_offset);
 
@@ -1376,74 +1375,44 @@ static void fix_endianess(W_bytecode *bc) {
 	metahdr->labels = fix_uint(metahdr->labels);
 	metahdr->lines = fix_uint(metahdr->lines);
 
-	/*
-	w_printf("Code size ......: %u bytes\n", hdr->meta_offset - hdr->code_offset);
-	w_printf("Meta size ......: %u bytes\n", hdr->meta_size);
-
-	w_printf("Strings @ %u\n", metahdr->strings);
-	w_printf("Vars    @ %u (%u)\n", metahdr->vars, metahdr->nvars);
-	w_printf("Labels  @ %u\n", metahdr->labels);
-	w_printf("Lines   @ %u\n", metahdr->lines);
-	*/
-
 	if(metahdr->strings) {
-		w_ptr slen = 0, n = 0;
-		/*w_printf("Strings ........:\n");*/
 		a = metahdr->strings;
 		while(a) {
 			W_string_head *head = REAL_ADDR(meta, a);
 			head->next = fix_uint(head->next);
-
-			/*w_printf("  %04X: %-3d %04X \"", a, head->len, head->next);*/
-			slen += head->len;
-			a += sizeof(struct W_string_head);
 			a = head->next;
-
-			n++;
 		}
-		/*w_printf("  * Total length ....: %u + %u + %u bytes \n", slen, n, n * (unsigned short)sizeof(struct W_string_head));*/
 	}
 
 	if(metahdr->vars) {
-		/*w_printf("Variables ......: %u\n", metahdr->nvars);*/
 		a = metahdr->vars;
 		while(a) {
-			/*char *vname;*/
 			W_variable_meta *var = REAL_ADDR(meta, a);
 			var->name = fix_uint(var->name);
 			var->index = fix_uint(var->index);
 			var->next = fix_uint(var->next);
-			/*vname = REAL_ADDR(meta, var->name + sizeof(struct W_string_head));
-			w_printf("  %04X: %-16s @ %d\n", a, vname, var->index);*/
 			a = var->next;
 		}
 	}
 
 	if(metahdr->labels) {
-		/*w_printf("Labels .........:\n");*/
 		a = metahdr->labels;
 		while(a) {
-			/*char *vname;*/
 			W_label *label = REAL_ADDR(meta, a);
 			label->name = fix_uint(label->name);
 			label->dest = fix_uint(label->dest);
 			label->next = fix_uint(label->next);
-			/*vname = REAL_ADDR(meta, label->name);
-			w_printf("  %04X: %-16s => %04X\n", a, vname + sizeof(struct W_string_head), label->dest);*/
 			a = label->next;
 		}
 	}
 
 	if(metahdr->lines) {
-		/*w_printf("Lines ..........:\n");*/
 		a = metahdr->lines;
 		while(a) {
 			W_line_number *line = REAL_ADDR(meta, a);
 			line->line = fix_uint(line->line);
 			line->dest = fix_uint(line->dest);
 			line->next = fix_uint(line->next);
-
-			/*w_printf("  %04X: Line %u at %04X\n", a, line->line, line->dest);*/
 			a = line->next;
 		}
 	}
@@ -1485,7 +1454,6 @@ int w_load_bytecode(W_bytecode *bc, const char *filename) {
 	if(swapped) {
 		hdr.chksum = fix_uint(hdr.chksum);
 		hdr.romsize = fix_uint(hdr.romsize);
-		/*printf("*** fixed endianess in header: Chksum: %02X; ROM size: %d\n", hdr.chksum, hdr.romsize);*/
 	}
 
 	if(hdr.chksum != get_checksum()) {
@@ -1643,12 +1611,12 @@ static w_ptr rt_alloc(W_runtime *rt, w_uint size) {
 	w_ptr addr;
 
 	if(rt->bump + tsize > W_MAX_RAM) {
-		unsigned int bytes = garbage_collect(rt);
 #if DEBUG_GC
+		unsigned int bytes = garbage_collect(rt);
 		w_printf("*** Garbage collected %u bytes\n", bytes);
 		fflush(stdout);
 #else
-		(void)bytes;
+		garbage_collect(rt);
 #endif
 		if(rt->bump + tsize > W_MAX_RAM)
 			return w_error("insufficient runtime memory");
@@ -1731,6 +1699,12 @@ static int run(W_runtime *rt, w_ptr pc) {
 	w_ptr done = 0;
 
 	w_uint ctr = 0;
+
+#if W_REENTRANT
+	char cvt1[W_STR_SIZE+1], cvt2[W_STR_SIZE+1];
+#else
+	static char cvt1[W_STR_SIZE+1], cvt2[W_STR_SIZE+1];
+#endif
 
 	assert(rt->ncode > 0);
 
@@ -1876,7 +1850,6 @@ static int run(W_runtime *rt, w_ptr pc) {
 			case I_CAT :
 			{
 				const char *a, *b;
-				char c[W_STR_SIZE+1], cvt1[W_STR_SIZE+1], cvt2[W_STR_SIZE+1];
 				size_t alen, blen, len;
 
 				b = w_as_string(rt, &stack[rt->sp-1], cvt1, sizeof cvt1);
@@ -1887,18 +1860,19 @@ static int run(W_runtime *rt, w_ptr pc) {
 				blen = strlen(b);
 				len = alen + blen;
 
-				if(len >= sizeof(c))
+				if(len >= sizeof(cvt2))
 					return w_error("%u: result of concatenation too long", find_line(rt, pc));
 
-				memcpy(c, a, alen);
-				memcpy(c + alen, b, blen);
-				c[len] = '\0';
-				assert(strlen(c) == len);
+				if(a != cvt2)
+					memcpy(cvt2, a, alen);
+				memcpy(cvt2 + alen, b, blen);
+				cvt2[len] = '\0';
+				assert(strlen(cvt2) == len);
 
 				stack[rt->sp].v.sp = rt_alloc(rt, len + 1);
 				stack[rt->sp].type = WV_DSTR;
 				if(!stack[rt->sp].v.sp) return 0;
-				strcpy(CHAR_PTR(stack[rt->sp].v.sp), c);
+				strcpy(CHAR_PTR(stack[rt->sp].v.sp), cvt2);
 
 				rt->sp++;
 			} break;
@@ -1919,7 +1893,6 @@ static int run(W_runtime *rt, w_ptr pc) {
 					}
 				} else {
 					const char *a, *b;
-					char cvt1[W_STR_SIZE+1], cvt2[W_STR_SIZE+1];
 					b = w_as_string(rt, &stack[rt->sp-1], cvt1, sizeof cvt1);
 					a = w_as_string(rt, &stack[rt->sp-2], cvt2, sizeof cvt2);
 					rt->sp -= 2;
@@ -2119,19 +2092,21 @@ int w_return_number(W_runtime *rt, w_int num) {
 }
 
 char *w_return_alloc(W_runtime *rt, size_t len) {
+	char *s;
 	rt->variables[0].v.sp = rt_alloc(rt, len + 1);
 	if(!rt->variables[0].v.sp)
 		return NULL;
 	rt->variables[0].type = WV_DSTR;
-	return REAL_ADDR(rt->ram, rt->variables[0].v.sp + sizeof(struct HeapObj));
+	s = REAL_ADDR(rt->ram, rt->variables[0].v.sp + sizeof(struct HeapObj));
+	s[len] = '\0';
+	return s;
 }
 
 int w_return_stringl(W_runtime *rt, const char *str, size_t len) {
 	char *dest = w_return_alloc(rt, len);
 	if(!dest)
 		return 0;
-	strcpy(dest, str);
-	dest[len] = '\0';
+	memcpy(dest, str, len);
 	return 1;
 }
 
@@ -2161,7 +2136,11 @@ static int bif_print(W_runtime *rt, int argc, W_value *argv) {
 		}
 	}
 	/* FIXME: The Amiga version had a Guru Meditation right here if you
-	run the test/call.bas script. */
+	run the test/call.bas script.
+	Seemingly at random locations
+	#00000004.00C1F470
+	#00000003.00C1FE08
+	*/
 	w_print_fun("\n");
 	return 1;
 }
@@ -2267,7 +2246,7 @@ static int bif_min(W_runtime *rt, int argc, W_value *argv) {
  */
 static int bif_max(W_runtime *rt, int argc, W_value *argv) {
 	int i;
-	w_int max = 0xFFFF, n;
+	w_int max = (w_int)0xFFFF, n;
 	for(i = 0; i < argc; i++) {
 		n = w_as_number(rt, &argv[i]);
 		if(n > max)
@@ -2400,7 +2379,7 @@ static int bif_left(W_runtime *rt, int argc, W_value *argv) {
 	dest = w_return_alloc(rt, n);
 	if(!dest)
 		return 0;
-	strncpy(dest, s, n);
+	memcpy(dest, s, n);
 	return 1;
 }
 
@@ -2698,6 +2677,38 @@ static int bif_ldel(W_runtime *rt, int argc, W_value *argv) {
 }
 
 /**
+ * `LFIND(list, value)`
+ * :   Searches `list` for `value` and returns its index.
+ *     Returns 0 if `value` is not in the list.
+ */
+static int bif_lfind(W_runtime *rt, int argc, W_value *argv) {
+	w_uint ctr = 0;
+	const char *str, *start, *end, *val;
+	char buffer[W_STR_SIZE+1], lbuf[W_STR_SIZE+1];
+	if(argc != 2 || !w_is_string(&argv[0]))
+		return w_error("%u: LFIND() expects a string and a value argument", w_current_line(rt));
+	str = w_as_string(rt, &argv[0], buffer, sizeof(buffer));
+	val = w_as_string(rt, &argv[1], lbuf, sizeof(lbuf));
+	for(;;) {
+		if(!str[0]) break;
+		start = str;
+		while(str[0] && str[0] != LIST_DELIM) str++;
+		ctr++;
+
+		end = str;
+		while(start < end && isspace(start[0])) start++;
+		while(end - 1 > start && isspace(end[-1])) end--;
+
+		if(!strncmp(val, start, end-start))
+			return w_return_number(rt, ctr);
+
+		if(str[0] == LIST_DELIM)
+			str++;
+	}
+	return w_return_number(rt, 0);
+}
+
+/**
  * `LHEAD(list)`
  * :   Returns the first item (the _head_) of a list.
  */
@@ -2748,8 +2759,10 @@ static int bif_ltail(W_runtime *rt, int argc, W_value *argv) {
  */
 static int bif_gc(W_runtime *rt, int argc, W_value *argv) {
 	unsigned int reclaimed;
+#ifndef __VBCC__
 	(void)argc;
 	(void)argv;
+#endif
 	reclaimed = garbage_collect(rt);
 	return w_return_number(rt, reclaimed);
 }
@@ -2762,7 +2775,7 @@ static int bif_gc(W_runtime *rt, int argc, W_value *argv) {
  *     `var = "a value"`, though with a slight performance penalty.
  *
  *     If there's no variable named "var" in the interpreter then
- *     it has no effect.
+ *     the funtion has no effect.
  */
 static int bif_vset(W_runtime *rt, int argc, W_value *argv) {
 	char buffer[W_STR_SIZE+1];
@@ -2779,7 +2792,7 @@ static int bif_vset(W_runtime *rt, int argc, W_value *argv) {
 
 /**
  * `VGET(varname)`
- * :   Retrieves the value of a varialbe named `varname`.
+ * :   Retrieves the value of a variable named `varname`.
  *
  *     For example, `PRINT VGET("var")` has the same effect as
  *     `PRINT var`, though with a slight performance penalty.
@@ -2824,6 +2837,7 @@ void w_init_stdlib() {
 	w_add_function("LSET", bif_lset);
 	w_add_function("LADD", bif_ladd);
 	w_add_function("LDEL", bif_ldel);
+	w_add_function("LFIND", bif_lfind);
 	w_add_function("LHEAD", bif_lhead);
 	w_add_function("LTAIL", bif_ltail);
 	w_add_function("GC", bif_gc);
