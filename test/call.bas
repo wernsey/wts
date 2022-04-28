@@ -12,6 +12,9 @@ print "At the start of program"
 subname = "asub"
 #subname = "bsub"
 #subname = input("sub? [asub/bsub/csub]>")
+
+thesub = @csub
+
 call subname
 
 # Also note that the sub name is not case sensitive.
@@ -37,7 +40,7 @@ ASUB:
 bSub:
 	print "Inside another sub"
 	call "csub"
-	call "csub"
+	call thesub
 	print "Back inside another sub"
 	return
 	

@@ -23,18 +23,23 @@ around for a while longer, given its complexity */
 /* Version number written to the bytecode file */
 #define FILE_VERSION 1
 
-/* I like to have the `Parser` object a local variable of the `compile_pass()` function
-to keep things nicely reentrant, but some compilers don't like allocating such large
-objects on the stack, so define this to make it a static global variable.
-
-VBCC has a way to specify a larger stack size. See
-http://www.ibaug.de/vbcc/doc/vbcc_11.html#amiga_002dstack
-or the end of this document:
-http://www.jeacle.ie/pub/articles/vbcc/kj-vbcc.pdf
-
+/* I'd prefer to keep things nicely reentrant, but some target systems
+have limited stack space available, leading to hard to debug overflows.
+Setting W_REENTRANT to 0 will have WTS use some static and global variables
+instead of local variables to mitigate the problem.
 */
 #ifndef W_REENTRANT
 #  define W_REENTRANT 0
+#endif
+
+#if !W_REENTRANT
+/* These buffers are used to convert values to strings and so on in the built-in
+functions so that those functions don't take up too much stack space.
+I just need to be careful that one call doesn't mess up a buffer while another
+call is still using it, but since the buffers get copied to and from the VM's RAM
+there's no real danger of it happening.
+*/
+static char buffer1[W_STR_SIZE+1], buffer2[W_STR_SIZE+1];
 #endif
 
 /* The maximum number of functions that the interpreter can handle.
@@ -102,32 +107,36 @@ W_output_fun w_print_fun = default_print_fun;
 int (*W_rand_fun)() = rand;
 
 int w_printf(const char *fmt, ...) {
-    char buffer[256];
+#if W_REENTRANT
+    char buffer1[W_STR_SIZE+1];
+#endif
     va_list arg;
     va_start(arg, fmt);
 #if defined(__TURBOC__) || defined(AZTEC_C)
-    vsprintf(buffer, fmt, arg);
+    vsprintf(buffer1, fmt, arg);
 #else
-    vsnprintf(buffer, sizeof buffer, fmt, arg);
+    vsnprintf(buffer1, sizeof buffer1, fmt, arg);
 #endif
     va_end(arg);
-    assert(strlen(buffer) < 256);
-    w_print_fun(buffer);
+    assert(strlen(buffer1) <= 256);
+    w_print_fun(buffer1);
     return 0;
 }
 
 int w_error(const char *fmt, ...) {
-    char buffer[256];
+#if W_REENTRANT
+    char buffer1[W_STR_SIZE+1];
+#endif
     va_list arg;
     va_start(arg, fmt);
 #if defined(__TURBOC__) || defined(AZTEC_C)
-    vsprintf(buffer, fmt, arg);
+    vsprintf(buffer1, fmt, arg);
 #else
-    vsnprintf(buffer, sizeof buffer, fmt, arg);
+    vsnprintf(buffer1, sizeof buffer1, fmt, arg);
 #endif
     va_end(arg);
-    assert(strlen(buffer) < 256);
-    w_error_fun(buffer);
+    assert(strlen(buffer1) <= W_STR_SIZE);
+    w_error_fun(buffer1);
     return 0;
 }
 
@@ -1067,7 +1076,10 @@ int w_compile_file(W_bytecode *bc, FILE *file) {
 }
 
 static void out_string(const char *s) {
-    char buffer[W_STR_SIZE], *o = buffer;
+#if W_REENTRANT
+    char buffer2[W_STR_SIZE+1];
+#endif
+    char *o = buffer2;
     while(*s) {
         switch(*s) {
             case '\a': *(o++) = '\\'; *(o++) = 'a'; break;
@@ -1083,14 +1095,14 @@ static void out_string(const char *s) {
             default: *(o++) = *s; break;
         }
         s++;
-        if(o - buffer >= W_STR_SIZE - 10) {
+        if(o - buffer2 >= W_STR_SIZE - 10) {
             *o = '\0';
-            w_print_fun(buffer);
-            o = buffer;
+            w_print_fun(buffer2);
+            o = buffer2;
         }
     }
     *o = '\0';
-    w_print_fun(buffer);
+    w_print_fun(buffer2);
 }
 
 static void dump_bytecode(const W_bytecode *bc) {
@@ -1955,7 +1967,9 @@ int w_gosub(W_runtime *rt, const char *sub) {
 
 int w_show_variables(W_runtime *rt) {
     w_ptr a;
-    char buffer[W_STR_SIZE+1];
+#if W_REENTRANT
+    char buffer1[W_STR_SIZE+1];
+#endif
     const W_bytecode *bc = rt->bc;
     const W_bytecode_header *hdr = REAL_ADDR(bc->rom, 0);
     const char *meta = REAL_ADDR(bc->rom, hdr->meta_offset);
@@ -1971,7 +1985,7 @@ int w_show_variables(W_runtime *rt) {
             w_printf("%-16s = %d\n", vname, w_as_number(rt, val));
         } else if(val->type == WV_DSTR || val->type == WV_CSTR) {
             w_printf("%-16s = \"", vname);
-            out_string(w_as_string(rt, val, buffer, sizeof(buffer)));
+            out_string(w_as_string(rt, val, buffer1, sizeof(buffer1)));
             w_print_fun("\"\n");
         }
 
@@ -2128,12 +2142,14 @@ int w_return_string(W_runtime *rt, const char *str) {
  */
 static int bif_print(W_runtime *rt, int argc, W_value *argv) {
     int i;
-    char buffer[W_STR_SIZE+1];
+#if W_REENTRANT
+    char buffer1[W_STR_SIZE+1];
+#endif
     for(i = 0; i < argc; i++) {
         if(argv[i].type == WV_NUM) {
             w_printf("%d", w_as_number(rt, &argv[i]));
         } else if(argv[i].type == WV_DSTR || argv[i].type == WV_CSTR) {
-            w_print_fun(w_as_string(rt, &argv[i], buffer, sizeof buffer));
+            w_print_fun(w_as_string(rt, &argv[i], buffer1, sizeof buffer1));
         }
         if(i < argc-1) w_print_fun(" ");
     }
@@ -2147,22 +2163,24 @@ static int bif_print(W_runtime *rt, int argc, W_value *argv) {
  *     and returns the user input as a string.
  */
 static int bif_input(W_runtime *rt, int argc, W_value *argv) {
-    char buffer[W_STR_SIZE+1];
+#if W_REENTRANT
+    char buffer1[W_STR_SIZE+1];
+#endif
     size_t len;
     const char *prompt = "INPUT> ";
     if(argc > 0)
-        prompt = w_as_string(rt, &argv[0], buffer, sizeof(buffer));
+        prompt = w_as_string(rt, &argv[0], buffer1, sizeof(buffer1));
     w_print_fun(prompt);
 
     /* TODO: I need to abstract away the `fgets()` - What if you don't have a stdin? */
-    if(!fgets(buffer, sizeof buffer, stdin))
+    if(!fgets(buffer1, sizeof buffer1, stdin))
         return w_error("%u: unable to read input: %s", w_current_line(rt), strerror(errno));
 
-    len = strlen(buffer);
-    while(len && strchr("\r\n", buffer[len-1]))
-        buffer[--len] = '\0';
+    len = strlen(buffer1);
+    while(len && strchr("\r\n", buffer1[len-1]))
+        buffer1[--len] = '\0';
 
-    return w_return_stringl(rt, buffer, len);
+    return w_return_stringl(rt, buffer1, len);
 }
 
 /**
@@ -2229,9 +2247,9 @@ static int bif_abs(W_runtime *rt, int argc, W_value *argv) {
  * `RND([M, N])`
  * :   Returns a random number.
  *
- *     `RND()` returns a number from 1 to 100.
- *     `RND(N)` returns a number from 1 to `N`.
- *     `RND(M,N)` returns a number from `M` to `N`.
+ *     `RND()` returns a number between 1 and 100;
+ *     `RND(N)` returns a number between 1 and `N`;
+ *     `RND(M,N)` returns a number between `M` and `N` inclusive.
  */
 static int bif_rnd(W_runtime *rt, int argc, W_value *argv) {
     w_int v, m = 1, n = 100, d;
@@ -2267,16 +2285,18 @@ static int bif_rnd(W_runtime *rt, int argc, W_value *argv) {
 static int bif_call(W_runtime *rt, int argc, W_value *argv) {
     const char *sub;
     int mustExist = 1, result;
-    char buffer[W_STR_SIZE+1];
+#if W_REENTRANT
+    char buffer1[W_STR_SIZE+1];
+#endif
     if(argc < 1 || !w_is_string(&argv[0]))
         return w_error("%u: CALL() expects a string argument", w_current_line(rt));
-    sub = w_as_string(rt, &argv[0], buffer, sizeof(buffer));
+    sub = w_as_string(rt, &argv[0], buffer1, sizeof(buffer1));
     if(argc > 1)
         mustExist = w_as_number(rt, &argv[1]);
     result = w_gosub(rt, sub);
     w_return_number(rt, result);
     if(result < 0) {
-        if(mustExist)
+		if(mustExist)
             return w_error("%u: CALL(): No subroutine '%s'", w_current_line(rt), sub);
         else
             return 1;
@@ -2289,9 +2309,11 @@ static int bif_call(W_runtime *rt, int argc, W_value *argv) {
  * :   Halts the interpreter and displays the optional error message `msg`
  */
 static int bif_error(W_runtime *rt, int argc, W_value *argv) {
-    char buffer[W_STR_SIZE+1];
+#if W_REENTRANT
+    char buffer1[W_STR_SIZE+1];
+#endif
     if(argc)
-        return w_error("%u: %s", w_current_line(rt), w_as_string(rt, &argv[0], buffer, sizeof(buffer)));
+        return w_error("%u: %s", w_current_line(rt), w_as_string(rt, &argv[0], buffer1, sizeof(buffer1)));
     return w_error("%u: ?", w_current_line(rt));
 }
 
@@ -2302,11 +2324,13 @@ static int bif_error(W_runtime *rt, int argc, W_value *argv) {
  * :   Returns the ASCII value of the first character in the string `s`
  */
 static int bif_asc(W_runtime *rt, int argc, W_value *argv) {
+#if W_REENTRANT
+    char buffer1[W_STR_SIZE+1];
+#endif
     const char *s;
-    char cvrt[W_STR_SIZE+1];
     if(argc < 1)
         return w_return_number(rt, 0);
-    s = w_as_string(rt, &argv[0], cvrt, sizeof cvrt);
+    s = w_as_string(rt, &argv[0], buffer1, sizeof buffer1);
     return w_return_number(rt, s[0]);
 }
 
@@ -2327,11 +2351,13 @@ static int bif_chr(W_runtime *rt, int argc, W_value *argv) {
  * :   Converts the value `v` to a string.
  */
 static int bif_str(W_runtime *rt, int argc, W_value *argv) {
+#if W_REENTRANT
+    char buffer1[W_STR_SIZE+1];
+#endif
     const char *s;
-    char cvrt[W_STR_SIZE+1];
     if(argc < 1)
         return w_return_string(rt, "");
-    s = w_as_string(rt, &argv[0], cvrt, sizeof cvrt);
+    s = w_as_string(rt, &argv[0], buffer1, sizeof buffer1);
     return w_return_string(rt, s);
 }
 
@@ -2354,11 +2380,13 @@ static int bif_num(W_runtime *rt, int argc, W_value *argv) {
  * :   Returns the length of string `s`.
  */
 static int bif_len(W_runtime *rt, int argc, W_value *argv) {
-    char buffer[W_STR_SIZE+1];
+#if W_REENTRANT
+    char buffer1[W_STR_SIZE+1];
+#endif
     const char *s;
     if(argc < 1)
         return w_error("%u: LEN() expects a string", w_current_line(rt));
-    s = w_as_string(rt, &argv[0], buffer, sizeof(buffer));
+    s = w_as_string(rt, &argv[0], buffer1, sizeof(buffer1));
     return w_return_number(rt, strlen(s));
 }
 
@@ -2367,12 +2395,15 @@ static int bif_len(W_runtime *rt, int argc, W_value *argv) {
  * :   Converts the string `s` to uppercase.
  */
 static int bif_ucase(W_runtime *rt, int argc, W_value *argv) {
-    char buffer[W_STR_SIZE+1], *dest;
+#if W_REENTRANT
+    char buffer1[W_STR_SIZE+1];
+#endif
+    char *dest;
     const char *s;
     size_t len;
     if(argc < 1)
         return w_error("%u: UCASE() expects a string", w_current_line(rt));
-    s = w_as_string(rt, &argv[0], buffer, sizeof(buffer));
+    s = w_as_string(rt, &argv[0], buffer1, sizeof(buffer1));
     len = strlen(s);
     dest = w_return_alloc(rt, len);
     if(!dest)
@@ -2387,12 +2418,15 @@ static int bif_ucase(W_runtime *rt, int argc, W_value *argv) {
  * :   Converts the string `s` to lowercase.
  */
 static int bif_lcase(W_runtime *rt, int argc, W_value *argv) {
-    char buffer[W_STR_SIZE+1], *dest;
+#if W_REENTRANT
+    char buffer1[W_STR_SIZE+1];
+#endif
+    char *dest;
     const char *s;
     size_t len;
     if(argc < 1)
         return w_error("%u: UCASE() expects a string", w_current_line(rt));
-    s = w_as_string(rt, &argv[0], buffer, sizeof(buffer));
+    s = w_as_string(rt, &argv[0], buffer1, sizeof(buffer1));
     len = strlen(s);
     dest = w_return_alloc(rt, len);
     if(!dest)
@@ -2407,12 +2441,15 @@ static int bif_lcase(W_runtime *rt, int argc, W_value *argv) {
  * :   Returns the `n` leftmost characters in `s`
  */
 static int bif_left(W_runtime *rt, int argc, W_value *argv) {
-    char buffer[W_STR_SIZE+1], *dest;
+#if W_REENTRANT
+    char buffer1[W_STR_SIZE+1];
+#endif
+    char *dest;
     const char *s;
     int n;
     if(argc < 2)
         return w_error("%u: LEFT() expects a string and a number", w_current_line(rt));
-    s = w_as_string(rt, &argv[0], buffer, sizeof(buffer));
+    s = w_as_string(rt, &argv[0], buffer1, sizeof(buffer1));
     n = w_as_number(rt, &argv[1]);
     if(n < 0) n = 0;
     if(n >= W_STR_SIZE) n = W_STR_SIZE - 1;
@@ -2429,12 +2466,14 @@ static int bif_left(W_runtime *rt, int argc, W_value *argv) {
  */
 static int bif_right(W_runtime *rt, int argc, W_value *argv) {
     const char *s;
-    char buffer[W_STR_SIZE+1];
+#if W_REENTRANT
+    char buffer1[W_STR_SIZE+1];
+#endif
     w_int n;
     size_t len;
     if(argc < 2)
         return w_error("%u: RIGHT() expects a string and a number", w_current_line(rt));
-    s = w_as_string(rt, &argv[0], buffer, sizeof(buffer));
+    s = w_as_string(rt, &argv[0], buffer1, sizeof(buffer1));
     n = w_as_number(rt, &argv[1]);
     if(n < 0) n = 0;
     len = strlen(s);
@@ -2449,12 +2488,14 @@ static int bif_right(W_runtime *rt, int argc, W_value *argv) {
  */
 static int bif_mid(W_runtime *rt, int argc, W_value *argv) {
     w_int m,n;
-    char buffer[W_STR_SIZE+1];
+#if W_REENTRANT
+    char buffer1[W_STR_SIZE+1];
+#endif
     const char *s;
     size_t len;
     if(argc < 3)
         return w_error("%u: MID() expects a string and two numbers", w_current_line(rt));
-    s = w_as_string(rt, &argv[0], buffer, sizeof(buffer));
+    s = w_as_string(rt, &argv[0], buffer1, sizeof(buffer1));
     m = w_as_number(rt, &argv[1]) - 1;
     n = w_as_number(rt, &argv[2]);
     if(n < 0 || m < 0)
@@ -2472,12 +2513,14 @@ static int bif_mid(W_runtime *rt, int argc, W_value *argv) {
  * :   Trims leading and trailing whitespace from the string `s`
  */
 static int bif_trim(W_runtime *rt, int argc, W_value *argv) {
-    char buffer[W_STR_SIZE+1];
+#if W_REENTRANT
+    char buffer1[W_STR_SIZE+1];
+#endif
     const char *s;
     size_t len;
     if(argc < 1)
         return w_error("%u: TRIM() expects a string argument", w_current_line(rt));
-    s = w_as_string(rt, &argv[0], buffer, sizeof(buffer));
+    s = w_as_string(rt, &argv[0], buffer1, sizeof(buffer1));
     while(s[0] && isspace(s[0])) s++;
     len = strlen(s);
     while(len > 0 && isspace(s[len - 1])) len--;
@@ -2490,11 +2533,13 @@ static int bif_trim(W_runtime *rt, int argc, W_value *argv) {
  */
 static int bif_instr(W_runtime *rt, int argc, W_value *argv) {
     const char *s, *f;
-    char haystack[W_STR_SIZE+1], needle[W_STR_SIZE+1];
+#if W_REENTRANT
+    char buffer1[W_STR_SIZE+1], buffer2[W_STR_SIZE+1];
+#endif
     if(argc < 2)
         return w_return_number(rt, 0);
-    s = w_as_string(rt, &argv[0], haystack, sizeof(haystack));
-    f = w_as_string(rt, &argv[1], needle, sizeof(needle));
+    s = w_as_string(rt, &argv[0], buffer1, sizeof(buffer1));
+    f = w_as_string(rt, &argv[1], buffer2, sizeof(buffer2));
     f = strstr(s, f);
     if(f)
         return w_return_number(rt, (f - s) + 1);
@@ -2504,11 +2549,13 @@ static int bif_instr(W_runtime *rt, int argc, W_value *argv) {
 /**
  * `MATCH(str,pattern)`
  * :   Matches a string `str` against the wildcard string `pattern`.
+ *
+ *     `?` matches a single character and `*` matches a sequence of
+ *     characters in the pattern.
  */
 static int match(const char *str, const char *pattern) {
     /* Simplified from Rich Salz' matcher. See:
-    https://en.wikipedia.org/wiki/Wildmat
-    */
+    https://en.wikipedia.org/wiki/Wildmat */
     for(;*pattern; str++, pattern++) {
         if(*pattern == '*') {
             while(*++pattern == '*');
@@ -2526,11 +2573,13 @@ static int match(const char *str, const char *pattern) {
 
 static int bif_match(W_runtime *rt, int argc, W_value *argv) {
     const char *s, *f;
-    char haystack[W_STR_SIZE+1], needle[W_STR_SIZE+1];
+#if W_REENTRANT
+    char buffer1[W_STR_SIZE+1], buffer2[W_STR_SIZE+1];
+#endif
     if(argc < 2)
         return w_return_number(rt, 0);
-    s = w_as_string(rt, &argv[0], haystack, sizeof(haystack));
-    f = w_as_string(rt, &argv[1], needle, sizeof(needle));
+    s = w_as_string(rt, &argv[0], buffer1, sizeof(buffer1));
+    f = w_as_string(rt, &argv[1], buffer2, sizeof(buffer2));
     return w_return_number(rt, match(s, f));
 }
 
@@ -2574,10 +2623,12 @@ static int bif_match(W_runtime *rt, int argc, W_value *argv) {
 static int bif_llen(W_runtime *rt, int argc, W_value *argv) {
     w_uint ctr = 0;
     const char *str;
-    char buffer[W_STR_SIZE+1];
+#if W_REENTRANT
+    char buffer1[W_STR_SIZE+1];
+#endif
     if(argc != 1 || !w_is_string(&argv[0]))
         return w_error("%u: LLEN() expects a string argument", w_current_line(rt));
-    str = w_as_string(rt, &argv[0], buffer, sizeof(buffer));
+    str = w_as_string(rt, &argv[0], buffer1, sizeof(buffer1));
     for(;;) {
         if(!str[0]) break;
         while(str[0] && str[0] != LIST_DELIM) str++;
@@ -2596,10 +2647,12 @@ static int bif_lget(W_runtime *rt, int argc, W_value *argv) {
     w_uint ctr = 0;
     w_int n;
     const char *str, *start, *end;
-    char buffer[W_STR_SIZE+1];
+#if W_REENTRANT
+    char buffer1[W_STR_SIZE+1];
+#endif
     if(argc != 2 || !w_is_string(&argv[0]) || !w_is_number(&argv[1]))
         return w_error("%u: LGET() expects a string and a number argument", w_current_line(rt));
-    str = w_as_string(rt, &argv[0], buffer, sizeof(buffer));
+    str = w_as_string(rt, &argv[0], buffer1, sizeof(buffer1));
     n = w_as_number(rt, &argv[1]);
     if(n <= 0)
         return w_return_stringl(rt, "", 0);
@@ -2628,11 +2681,14 @@ static int bif_lset(W_runtime *rt, int argc, W_value *argv) {
     w_uint ctr = 0;
     w_int n;
     const char *list, *str, *val, *start;
-    char buffer[W_STR_SIZE+1], cvt[W_STR_SIZE+1], lbuf[W_STR_SIZE+1];
+#if W_REENTRANT
+    char buffer1[W_STR_SIZE+1], buffer2[W_STR_SIZE+1];
+#endif
+    char cvt[W_STR_SIZE+1];
 
     if(argc != 3 || !w_is_string(&argv[0]) || !w_is_number(&argv[1]))
         return w_error("%u: LSET() expects a string, a number and a value argument", w_current_line(rt));
-    list = w_as_string(rt, &argv[0], lbuf, sizeof(lbuf));
+    list = w_as_string(rt, &argv[0], buffer2, sizeof(buffer2));
     n = w_as_number(rt, &argv[1]);
     val = w_as_string(rt, &argv[2], cvt, sizeof cvt);
     if(n <= 0)
@@ -2646,16 +2702,16 @@ static int bif_lset(W_runtime *rt, int argc, W_value *argv) {
         if(ctr == n) {
             size_t vlen = strlen(val);
             size_t len = start - list;
-            if(len + vlen > sizeof(buffer))
+            if(len + vlen > sizeof(buffer1))
                 return w_error("%u: LADD() result is too long", w_current_line(rt));
-            memcpy(buffer, list, len);
-            memcpy(buffer + len, val, vlen);
+            memcpy(buffer1, list, len);
+            memcpy(buffer1 + len, val, vlen);
             len += vlen;
             vlen = strlen(str);
-            if(len + vlen > sizeof(buffer))
+            if(len + vlen > sizeof(buffer1))
                 return w_error("%u: LADD() result is too long", w_current_line(rt));
-            memcpy(buffer + len, str, vlen);
-            return w_return_stringl(rt, buffer, len + vlen);
+            memcpy(buffer1 + len, str, vlen);
+            return w_return_stringl(rt, buffer1, len + vlen);
         }
         if(str[0] == LIST_DELIM)
             str++;
@@ -2669,17 +2725,20 @@ static int bif_lset(W_runtime *rt, int argc, W_value *argv) {
  */
 static int bif_ladd(W_runtime *rt, int argc, W_value *argv) {
     const char *str, *elem;
-    char buffer[W_STR_SIZE+1], cvrt[W_STR_SIZE+1], lbuf[W_STR_SIZE+1];
+#if W_REENTRANT
+    char buffer1[W_STR_SIZE+1], buffer2[W_STR_SIZE+1];
+#endif
+    char cvrt[W_STR_SIZE+1];
     size_t alen, blen, len;
     int i;
 
     if(argc < 2 || !w_is_string(&argv[0]))
         return w_error("%u: LADD() expects a string and items as arguments", w_current_line(rt));
-    str = w_as_string(rt, &argv[0], lbuf, sizeof(lbuf));
+    str = w_as_string(rt, &argv[0], buffer2, sizeof(buffer2));
     alen = strlen(str);
     if(alen > 0 && str[alen - 1] == ';')
         alen--;
-    memcpy(buffer, str, alen);
+    memcpy(buffer1, str, alen);
 
     for(i = 1; i < argc; i++) {
         elem = w_as_string(rt, &argv[i], cvrt, sizeof cvrt);
@@ -2695,22 +2754,22 @@ static int bif_ladd(W_runtime *rt, int argc, W_value *argv) {
         }
 
         len = alen + blen + 1;
-        if(len >= sizeof(buffer))
+        if(len >= sizeof(buffer1))
             return w_error("%u: LADD() result is too long", w_current_line(rt));
 
         if(alen) {
-            memcpy(buffer + alen, ";", 1);
-            memcpy(buffer + alen + 1, elem, blen);
+            memcpy(buffer1 + alen, ";", 1);
+            memcpy(buffer1 + alen + 1, elem, blen);
             alen += blen + 1;
         } else {
             /* adding to empty list */
-            memcpy(buffer, elem, blen);
+            memcpy(buffer1, elem, blen);
             alen = blen;
         }
-        buffer[alen] = '\0';
+        buffer1[alen] = '\0';
     }
 
-    return w_return_stringl(rt, buffer, len);
+    return w_return_stringl(rt, buffer1, len);
 }
 
 /**
@@ -2721,10 +2780,12 @@ static int bif_ldel(W_runtime *rt, int argc, W_value *argv) {
     w_uint ctr = 0, len;
     w_int n;
     const char *list, *str, *start;
-    char buffer[W_STR_SIZE+1], lbuf[W_STR_SIZE+1];
+#if W_REENTRANT
+    char buffer1[W_STR_SIZE+1], buffer2[W_STR_SIZE+1];
+#endif
     if(argc != 2 || !w_is_string(&argv[0]) || !w_is_number(&argv[1]))
         return w_error("%u: LDEL() expects a string and a number argument", w_current_line(rt));
-    list = w_as_string(rt, &argv[0], lbuf, sizeof(lbuf));
+    list = w_as_string(rt, &argv[0], buffer2, sizeof(buffer2));
     n = w_as_number(rt, &argv[1]);
     if(n <= 0)
         return w_return_val(rt, &argv[0]);
@@ -2735,13 +2796,13 @@ static int bif_ldel(W_runtime *rt, int argc, W_value *argv) {
         ctr++;
         if(ctr == n) {
             len = start - list;
-            memcpy(buffer, list, len);
+            memcpy(buffer1, list, len);
             if(str[0])
-                strcpy(buffer + len, str + 1);
+                strcpy(buffer1 + len, str + 1);
             else
-                buffer[len] = '\0';
-            assert(strlen(buffer) < W_STR_SIZE);
-            return w_return_string(rt, buffer);
+                buffer1[len] = '\0';
+            assert(strlen(buffer1) < W_STR_SIZE);
+            return w_return_string(rt, buffer1);
         }
         if(str[0] == LIST_DELIM)
             str++;
@@ -2757,11 +2818,13 @@ static int bif_ldel(W_runtime *rt, int argc, W_value *argv) {
 static int bif_lfind(W_runtime *rt, int argc, W_value *argv) {
     w_uint ctr = 0;
     const char *str, *start, *end, *val;
-    char buffer[W_STR_SIZE+1], lbuf[W_STR_SIZE+1];
+#if W_REENTRANT
+    char buffer1[W_STR_SIZE+1], buffer2[W_STR_SIZE+1];
+#endif
     if(argc != 2 || !w_is_string(&argv[0]))
         return w_error("%u: LFIND() expects a string and a value argument", w_current_line(rt));
-    str = w_as_string(rt, &argv[0], buffer, sizeof(buffer));
-    val = w_as_string(rt, &argv[1], lbuf, sizeof(lbuf));
+    str = w_as_string(rt, &argv[0], buffer1, sizeof(buffer1));
+    val = w_as_string(rt, &argv[1], buffer2, sizeof(buffer2));
     for(;;) {
         if(!str[0]) break;
         start = str;
@@ -2787,10 +2850,12 @@ static int bif_lfind(W_runtime *rt, int argc, W_value *argv) {
  */
 static int bif_lhead(W_runtime *rt, int argc, W_value *argv) {
     const char *str, *start, *end;
-    char lbuf[W_STR_SIZE+1];
+#if W_REENTRANT
+    char buffer2[W_STR_SIZE+1];
+#endif
     if(argc != 1 || !w_is_string(&argv[0]))
         return w_error("%u: LHEAD() expects a string argument", w_current_line(rt));
-    str = w_as_string(rt, &argv[0], lbuf, sizeof(lbuf));
+    str = w_as_string(rt, &argv[0], buffer2, sizeof(buffer2));
     if(!str[0])
         return w_return_stringl(rt, "", 0);
 
@@ -2808,10 +2873,12 @@ static int bif_lhead(W_runtime *rt, int argc, W_value *argv) {
  */
 static int bif_ltail(W_runtime *rt, int argc, W_value *argv) {
     const char *str;
-    char lbuf[W_STR_SIZE+1];
+#if W_REENTRANT
+    char buffer2[W_STR_SIZE+1];
+#endif
     if(argc != 1 || !w_is_string(&argv[0]))
         return w_error("%u: LTAIL() expects a string argument", w_current_line(rt));
-    str = w_as_string(rt, &argv[0], lbuf, sizeof(lbuf));
+    str = w_as_string(rt, &argv[0], buffer2, sizeof(buffer2));
     if(!str[0])
         return w_return_stringl(rt, "", 0);
     while(str[0] && str[0] != LIST_DELIM) str++;
@@ -2851,12 +2918,14 @@ static int bif_gc(W_runtime *rt, int argc, W_value *argv) {
  *     the funtion has no effect.
  */
 static int bif_vset(W_runtime *rt, int argc, W_value *argv) {
-    char buffer[W_STR_SIZE+1];
+#if W_REENTRANT
+    char buffer1[W_STR_SIZE+1];
+#endif
     const char *name;
     W_value *var;
     if(argc != 2 || !w_is_string(&argv[0]))
         return w_error("%u: VSET() expects a string and value argument", w_current_line(rt));
-    name = w_as_string(rt, &argv[0], buffer, sizeof(buffer));
+    name = w_as_string(rt, &argv[0], buffer1, sizeof(buffer1));
     var = w_get_variable(rt, name);
     if(var)
         *var = argv[1];
@@ -2873,12 +2942,14 @@ static int bif_vset(W_runtime *rt, int argc, W_value *argv) {
  *     It returns "" if the variable is not defined.
  */
 static int bif_vget(W_runtime *rt, int argc, W_value *argv) {
-    char buffer[W_STR_SIZE+1];
+#if W_REENTRANT
+    char buffer1[W_STR_SIZE+1];
+#endif
     const char *str;
     W_value *var;
     if(argc != 1 || !w_is_string(&argv[0]))
         return w_error("%u: VGET() expects a string argument", w_current_line(rt));
-    str = w_as_string(rt, &argv[0], buffer, sizeof(buffer));
+    str = w_as_string(rt, &argv[0], buffer1, sizeof(buffer1));
     var = w_get_variable(rt, str);
     if(var)
         return w_return_val(rt, var);
@@ -2922,7 +2993,7 @@ void w_init_stdlib() {
 }
 
 /*
-TODO: an advanced library with access to some more functions...
+TODO: perhaps an advanced library with access to some more functions...
 void w_init_advlib() {
     w_add_function("SYSTEM", bif_system);
     w_add_function("GETENV", bif_getenv);
