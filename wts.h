@@ -139,6 +139,8 @@ extern int w_debug_info;
 extern int (*W_rand_fun)();
 
 /**
+ * # API functions
+ *
  * ## Output functions
  *
  * ```c
@@ -169,23 +171,33 @@ extern W_output_fun w_error_fun;
 int w_printf(const char *fmt, ...);
 
 /**
- * # API functions
  * ## Compiling scripts to bytecode
  *
  * * `int w_compile_string(W_bytecode *bc, const char *str)`
  * * `int w_compile_file(W_bytecode *bc, FILE *file)`
+ * * `int w_compile_custom(W_bytecode *bc, int (*get_char)(void *), void *data)`
  * * `void w_show_info(W_bytecode *bc)`
  *
  * `w_compile_string`and `w_compile_file` compiles a script from a string `str`
  * or a file `file`, respectively, and stores the compiled bytecode in `bc`.
  *
+ * `w_compile_custom` allows you to specify a custom function `get_char` to load
+ * the script from an arbitrary source. This `get_char` function will be called
+ * with the `data` parameter by the parser every time it needs a character from
+ * the script. The `get_char` function should return 0 when it reaches the end of
+ * the script.
+ *
+ * `w_compile_string`and `w_compile_file` actually uses `w_compile_custom` internally
+ * so you can look at their implementations to see how to use `w_compile_custom`.
+ *
  * They return 1 on success and 0 on failure, in which case the error message
  * would be written through `w_error()`.
  *
- * `w_show_info` writes information about compiled bytecode tthrough `w_print_fun`
+ * `w_show_info` writes information about compiled bytecode through `w_print_fun`
  */
 int w_compile_string(W_bytecode *bc, const char *str);
 int w_compile_file(W_bytecode *bc, FILE *file);
+int w_compile_custom(W_bytecode *bc, int (*get_char)(void *), void *data);
 void w_show_info(W_bytecode *bc);
 
 /**

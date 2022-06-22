@@ -52,6 +52,8 @@ That is, the total number of functions that can be registered through `w_add_fun
 
 int w_debug_info = 1;
 
+int (*W_rand_fun)() = rand;
+
 /* The functions that can be called by the interpreter.
 I'm not too fond that this is a global variable, but there's no other convenient place to put it */
 static struct function {
@@ -104,8 +106,6 @@ static void default_print_fun(const char *str) {
 }
 W_output_fun w_print_fun = default_print_fun;
 
-int (*W_rand_fun)() = rand;
-
 int w_printf(const char *fmt, ...) {
 #if W_REENTRANT
     char buffer1[W_STR_SIZE+1];
@@ -145,23 +145,6 @@ static int my_stricmp(const char *p, const char *q) {
     for(;*p && tolower(*p) == tolower(*q); p++, q++);
     return tolower(*p) - tolower(*q);
 }
-
-struct input_reader {
-    int (*get_char)(struct input_reader *);
-    void (*unget_char)(struct input_reader *);
-};
-
-struct string_input_reader {
-    struct input_reader reader;
-    const char *program;
-    int pos;
-};
-
-struct file_input_reader {
-    struct input_reader reader;
-    FILE *file;
-    int c;
-};
 
 enum TokenType {
     TT_ERROR = -1,
@@ -205,48 +188,6 @@ static int kw_cmp(const void *ap, const void *bp) {
     return strcmp(a->name, b->name);
 }
 
-static int str_reader_get_char(struct input_reader *reader) {
-    struct string_input_reader *sir = (struct string_input_reader*)reader;
-    return sir->program[sir->pos++];
-}
-
-static void str_reader_unget_char(struct input_reader *reader) {
-    struct string_input_reader *sir = (struct string_input_reader*)reader;
-    if(sir->pos > 0)
-        sir->pos--;
-}
-
-static struct input_reader *init_string_reader(struct string_input_reader *sir, const char *program) {
-    assert(program);
-    sir->reader.get_char = str_reader_get_char;
-    sir->reader.unget_char = str_reader_unget_char;
-    sir->program = program;
-    sir->pos = 0;
-    return (struct input_reader*)sir;
-}
-
-static int file_reader_get_char(struct input_reader *reader) {
-    struct file_input_reader *fir = (struct file_input_reader*)reader;
-    fir->c = fgetc(fir->file);
-    if(fir->c == EOF)
-        return '\0';
-    return fir->c;
-}
-
-static void file_reader_unget_char(struct input_reader *reader) {
-    struct file_input_reader *fir = (struct file_input_reader*)reader;
-    ungetc(fir->c, fir->file);
-}
-
-static struct input_reader *init_file_reader(struct file_input_reader *fir, FILE *file) {
-    assert(file);
-    fir->reader.get_char = file_reader_get_char;
-    fir->reader.unget_char = file_reader_unget_char;
-    fir->file = file;
-    fir->c = '\0';
-    return (struct input_reader*)fir;
-}
-
 typedef enum {
     I_NOP, I_END,
     I_PUSHN, I_PUSHS, /* Push Literal */
@@ -284,6 +225,12 @@ typedef struct W_line_number {
     w_ptr next;
 } W_line_number;
 
+struct input_reader {
+    int (*get_char)(void *);
+    char last_char;
+    void *data;
+};
+
 typedef struct parser {
 
     struct input_reader *reader;
@@ -319,13 +266,20 @@ typedef struct parser {
 } Parser;
 
 static int get_char(Parser *parser) {
+
     struct input_reader *reader = parser->reader;
-    return reader->get_char(reader);
+
+    if(reader->last_char) {
+        char c = reader->last_char;
+        reader->last_char = 0;
+        return c;
+    }
+    return reader->get_char(reader->data);
 }
 
-static void unget_char(Parser *parser) {
+static void unget_char(Parser *parser, char c) {
     struct input_reader *reader = parser->reader;
-    reader->unget_char(reader);
+    reader->last_char = c;
 }
 
 static w_ptr const_alloc(Parser *parser, w_uint size) {
@@ -510,13 +464,13 @@ static int get_token(Parser *parser) {
             else if(k == '=')
                 return TT_LE;
             else
-                unget_char(parser);
+                unget_char(parser, k);
         } else if(c == '>') {
             k = get_char(parser);
             if(k == '=')
                 return TT_GE;
             else
-                unget_char(parser);
+                unget_char(parser, k);
         }
         return c;
     } else if(isdigit(c)) {
@@ -529,7 +483,7 @@ static int get_token(Parser *parser) {
             parser->lexeme[parser->lpos++] = c;
             c = get_char(parser);
         }
-        unget_char(parser);
+        unget_char(parser, c);
         parser->lexeme[parser->lpos] = '\0';
         return TT_INT;
     } else if(isalpha(c) || c == '$' || c == '_') {
@@ -543,7 +497,7 @@ static int get_token(Parser *parser) {
             parser->lexeme[parser->lpos++] = toupper(c);
             c = get_char(parser);
         }
-        unget_char(parser);
+        unget_char(parser, c);
         parser->lexeme[parser->lpos] = '\0';
         key.name = parser->lexeme;
 
@@ -1059,20 +1013,44 @@ static void init_bytecode(W_bytecode *bc) {
     memset(bc->rom, 0, W_MAX_ROM);
 }
 
-int w_compile_string(W_bytecode *bc, const char *str) {
-    struct string_input_reader str_reader;
-    struct input_reader *reader;
+int w_compile_custom(W_bytecode *bc, int (*get_char)(void *), void *data) {
+    struct input_reader reader;
+    reader.get_char = get_char;
+    reader.data = data;
+    reader.last_char = 0;
+
     init_bytecode(bc);
-    reader = init_string_reader(&str_reader, str);
-    return compile_pass(bc, reader);
+
+    return compile_pass(bc, &reader);
+}
+
+struct string_input {
+    const char *program;
+    int pos;
+};
+
+static int string_input_get_char(void *data) {
+    struct string_input *si = data;
+    return si->program[si->pos++];
+}
+
+int w_compile_string(W_bytecode *bc, const char *str) {
+    struct string_input si;
+    si.program = str;
+    si.pos = 0;
+    return w_compile_custom(bc, string_input_get_char, &si);
+}
+
+static int file_input_get_char(void *data) {
+    FILE *file = data;
+    int c = fgetc(file);
+    if(c == EOF)
+        return '\0';
+    return c;
 }
 
 int w_compile_file(W_bytecode *bc, FILE *file) {
-    struct file_input_reader file_reader;
-    struct input_reader *reader;
-    init_bytecode(bc);
-    reader = init_file_reader(&file_reader, file);
-    return compile_pass(bc, reader);
+    return w_compile_custom(bc, file_input_get_char, file);
 }
 
 static void out_string(const char *s) {
@@ -2296,7 +2274,7 @@ static int bif_call(W_runtime *rt, int argc, W_value *argv) {
     result = w_gosub(rt, sub);
     w_return_number(rt, result);
     if(result < 0) {
-		if(mustExist)
+        if(mustExist)
             return w_error("%u: CALL(): No subroutine '%s'", w_current_line(rt), sub);
         else
             return 1;
