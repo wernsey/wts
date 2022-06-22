@@ -326,10 +326,12 @@ void w_init_stdlib(void);
 /**
  * ### Getting function arguments
  *
- * * `const char *w_as_string(W_runtime *rt, W_value *val, char buffer[], unsigned int bufsize)`
+ * * `const char *w_as_string_cvrt(W_runtime *rt, W_value *val, char buffer[], unsigned int bufsize)`
+ * * `const char *w_as_string(W_runtime *rt, W_value *val)`
  * * `w_int w_as_number(W_runtime *rt, W_value *val)`
  *
- * `w_as_string` retrieves a value as a C-string.
+ * `w_as_string_cvrt` retrieves a value as a null terminated C-string. If the value is a number
+ * it will convert the value to a string if it is a number.
  *
  * The `buffer` is used for temporarily storing the string value in certain circumstances:
  * If the value is a number, the string conversion will be stored in the buffer;
@@ -337,15 +339,25 @@ void w_init_stdlib(void);
  * a subsequent garbage collection does not corrupt it.
  *
  * (_Constant string_ values are not copied to the buffer so don't rely on the return
- * value of `w_as_string` to be `buffer`)
+ * value of `w_as_string_cvrt` to be `buffer`)
  *
  * The size of `buffer` must be passed through `bufsize`. The buffer must have at
  * least `W_STR_SIZE+1` bytes available to ensure it will be able to hold any string
  * in the interpreter.
  *
+ * `w_as_string` will return the string value of a variable if it is a string type. If
+ * the value is not a string, it will return "".
+ *
+ * Caveat: It returns a pointer to memory inside the interpreter's RAM. If you don't
+ * use this pointer immediately it is better to make a copy of the returned string, 
+ * because the garbage collector might scramble this string (functions like 
+ * `w_return_string` or `w_return_alloc` might trigger the garbage collector). When 
+ * in doubt, use `w_as_string_cvrt` instead because it does not have this caveat.
+ *
  * `w_as_number` retrieves a value as a `w_int` number.
  */
-const char *w_as_string(W_runtime *rt, W_value *val, char buffer[], unsigned int bufsize);
+const char *w_as_string_cvrt(W_runtime *rt, W_value *val, char buffer[], unsigned int bufsize);
+const char *w_as_string(W_runtime *rt, W_value *val);
 w_int w_as_number(W_runtime *rt, W_value *val);
 
 /**
