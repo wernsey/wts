@@ -28,7 +28,11 @@ At the top of the makefile, set the `tc_path` variable to where Turbo
 C is installed. You can then use the command `make -fMAKEFILE.TCC`
 to compile it (_note there's no space after the `-f`_).
 
-I've only used it under [DOSBox][].
+`MAKEFILE.WAT` for Watcom C++ (9.0).
+
+Run it like so: `wmake /fMAKEFILE.WAT`
+
+I've only used both under [DOSBox][].
 
 [DOSBox]: http://www.dosbox.com
 

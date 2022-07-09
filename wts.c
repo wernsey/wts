@@ -112,7 +112,7 @@ int w_printf(const char *fmt, ...) {
 #endif
     va_list arg;
     va_start(arg, fmt);
-#if defined(__TURBOC__) || defined(AZTEC_C)
+#if defined(__TURBOC__) || defined(__WATCOMC__) || defined(AZTEC_C)
     vsprintf(buffer1, fmt, arg);
 #else
     vsnprintf(buffer1, sizeof buffer1, fmt, arg);
@@ -129,7 +129,7 @@ int w_error(const char *fmt, ...) {
 #endif
     va_list arg;
     va_start(arg, fmt);
-#if defined(__TURBOC__) || defined(AZTEC_C)
+#if defined(__TURBOC__) || defined(__WATCOMC__) || defined(AZTEC_C)
     vsprintf(buffer1, fmt, arg);
 #else
     vsnprintf(buffer1, sizeof buffer1, fmt, arg);
@@ -266,9 +266,7 @@ typedef struct parser {
 } Parser;
 
 static int get_char(Parser *parser) {
-
     struct input_reader *reader = parser->reader;
-
     if(reader->last_char) {
         char c = reader->last_char;
         reader->last_char = 0;
@@ -2048,7 +2046,7 @@ const char *w_as_string(W_runtime *rt, W_value *val) {
 
 const char *w_as_string_cvrt(W_runtime *rt, W_value *val, char buffer[], unsigned int bufsize) {
     if(val->type == WV_NUM) {
-#if defined(__TURBOC__) || defined(AZTEC_C)
+#if defined(__TURBOC__) || defined(__WATCOMC__) || defined(AZTEC_C)
         sprintf(buffer, "%d", val->v.n);
         assert(strlen(buffer) < bufsize);
 #else
@@ -2239,7 +2237,7 @@ static int bif_abs(W_runtime *rt, int argc, W_value *argv) {
  */
 static int bif_rnd(W_runtime *rt, int argc, W_value *argv) {
     w_int v, m = 1, n = 100, d;
-    assert(W_rand_fun);
+    assert(W_rand_fun != NULL);
     v = W_rand_fun();
     if(argc == 1) {
         n = w_as_number(rt, &argv[0]);
