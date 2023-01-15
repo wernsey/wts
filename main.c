@@ -7,6 +7,9 @@
 
 #include "wts.h"
 
+/* defined in io.c */
+int register_io_funs(void);
+
 static void usage(const char *name, FILE *f) {
     /* Why, yes, I did have fun with figlets. */
 
@@ -63,8 +66,6 @@ int main(int argc, char *argv[]) {
     struct {char *var; enum {SET, GET} op; } chkvars[MAX_CHK_VARS];
     int nchkvars = 0;
 
-    srand(time(NULL));
-
     while ((c = getopt(argc, argv, "b:c:DEiuvg:s:r:h")) != -1)
         switch (c) {
             case 'b': bfile = optarg; break;
@@ -98,6 +99,7 @@ int main(int argc, char *argv[]) {
 
     srand(time(NULL));
     w_init_stdlib();
+    register_io_funs();
 
 #ifdef XKCD
     W_rand_fun = rand_xkcd;

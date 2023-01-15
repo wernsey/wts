@@ -519,14 +519,14 @@ static int get_token(Parser *parser) {
                 return TT_ERROR;
             }
             if(parser->lpos >= W_STR_SIZE) {
-                w_error("%u: token too big", parser->line);
+                w_error("%u: token too long", parser->line);
                 return TT_ERROR;
             }
             if(c == '\\') {
                 c = get_char(parser);
                 if(!c || c == '\n' || c == EOF) {
                     w_error("%u: unterminated string constant", parser->line);
-                return TT_ERROR;
+					return TT_ERROR;
                 }
                 switch(c) {
                     case 'a' : parser->lexeme[parser->lpos++] = '\a'; break;
@@ -537,6 +537,7 @@ static int get_token(Parser *parser) {
                     case 'r' : parser->lexeme[parser->lpos++] = '\r'; break;
                     case 't' : parser->lexeme[parser->lpos++] = '\t'; break;
                     case 'v' : parser->lexeme[parser->lpos++] = '\v'; break;
+					/* TODO: JSON/JavaScript-style \uXXXX UTF-8 escapes (with surrogate pairs) */
                     default : parser->lexeme[parser->lpos++] = c; break;
                 }
             } else {
@@ -1984,7 +1985,7 @@ W_value *w_get_variable(W_runtime *rt, const char *name) {
     return NULL;
 }
 
-int w_set_variable_stringl(W_runtime *rt, const char *name, const char *str, size_t len) {
+int w_set_variable_stringl(W_runtime *rt, const char *name, const char *str, unsigned int len) {
     W_value *val = w_get_variable(rt, name);
     if(val) {
         char *buf;
@@ -2090,7 +2091,7 @@ int w_return_number(W_runtime *rt, w_int num) {
     return 1;
 }
 
-char *w_return_alloc(W_runtime *rt, size_t len) {
+char *w_return_alloc(W_runtime *rt, unsigned int len) {
     char *s;
     rt->variables[0].v.sp = rt_alloc(rt, len + 1);
     if(!rt->variables[0].v.sp)
@@ -2101,7 +2102,7 @@ char *w_return_alloc(W_runtime *rt, size_t len) {
     return s;
 }
 
-int w_return_stringl(W_runtime *rt, const char *str, size_t len) {
+int w_return_stringl(W_runtime *rt, const char *str, unsigned int len) {
     char *dest = w_return_alloc(rt, len);
     if(!dest)
         return 0;

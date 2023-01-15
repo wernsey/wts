@@ -10,7 +10,7 @@ CFLAGS=-Wall -Wextra
 LDFLAGS=
 
 # Add your source files here:
-SOURCES=wts.c main.c getopt.c
+SOURCES=wts.c main.c getopt.c io.c
 OBJECTS=$(SOURCES:.c=.o)
 
 EXECUTABLE=wts
@@ -43,10 +43,11 @@ $(EXECUTABLE): $(OBJECTS)
 wts.o: wts.c wts.h
 main.o: main.c getopt.h wts.h
 getopt.o: getopt.c
+io.o: io.c seqio.h
 
 docs: docs.md.html
 
-docs.md.html : wts.h wts.c
+docs.md.html : wts.h wts.c io.c
 	@echo Generating docs...
 	@echo '<meta charset="utf-8">' > $@
 	@awk '/\/\*\*/{sub(/\/\*\*[[:space:]]*/,"");incomment=1} incomment && /\*\//{incomment=0;sub(/[[:space:]]*\*\/.*/,"");print} incomment && /^[[:space:]]*\*/{sub(/^[[:space:]]*\*[[:space:]]?/,""); print}' $^ >> $@

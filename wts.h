@@ -120,10 +120,9 @@ typedef struct W_runtime {
  *
  * If non-zero (default) the compiler will add line number information.
  *
- * Line number information increases the size of the bytecode, but
- * it is required by the `w_current_line()` function (described in
- * the Handling errors subsection below) to provide accurate error
- * messages.
+ * Line number information is required by the `w_current_line()` function
+ * (described in the Handling errors subsection below) to provide accurate error
+ * messages, but it increases the size of the bytecode slightly.
  */
 extern int w_debug_info;
 
@@ -196,7 +195,9 @@ int w_printf(const char *fmt, ...);
  * `w_show_info` writes information about compiled bytecode through `w_print_fun`
  */
 int w_compile_string(W_bytecode *bc, const char *str);
+#ifdef EOF /* is <stdio.h> #included? */
 int w_compile_file(W_bytecode *bc, FILE *file);
+#endif
 int w_compile_custom(W_bytecode *bc, int (*get_char)(void *), void *data);
 void w_show_info(W_bytecode *bc);
 
@@ -276,7 +277,7 @@ w_int w_get_variable_number(W_runtime *rt, const char *name);
  *
  * These functions are used to set the value of a variable named `name` in a runtime:
  *
- * * `int w_set_variable_stringl(W_runtime *rt, const char *name, const char *str, size_t len)`
+ * * `int w_set_variable_stringl(W_runtime *rt, const char *name, const char *str, unsigned int len)`
  * * `int w_set_variable_string(W_runtime *rt, const char *name, const char *str)`
  * * `int w_set_variable_number(W_runtime *rt, const char *name, w_int num)`
  *
@@ -286,7 +287,7 @@ w_int w_get_variable_number(W_runtime *rt, const char *name);
  * They return 1 on success, -1 if the variable is not available in the runtime,
  * and 0 on error.
  */
-int w_set_variable_stringl(W_runtime *rt, const char *name, const char *str, size_t len);
+int w_set_variable_stringl(W_runtime *rt, const char *name, const char *str, unsigned int len);
 int w_set_variable_string(W_runtime *rt, const char *name, const char *str);
 int w_set_variable_number(W_runtime *rt, const char *name, w_int num);
 
@@ -349,9 +350,9 @@ void w_init_stdlib(void);
  * the value is not a string, it will return "".
  *
  * Caveat: It returns a pointer to memory inside the interpreter's RAM. If you don't
- * use this pointer immediately it is better to make a copy of the returned string, 
- * because the garbage collector might scramble this string (functions like 
- * `w_return_string` or `w_return_alloc` might trigger the garbage collector). When 
+ * use this pointer immediately it is better to make a copy of the returned string,
+ * because the garbage collector might scramble this string (functions like
+ * `w_return_string` or `w_return_alloc` might trigger the garbage collector). When
  * in doubt, use `w_as_string_cvrt` instead because it does not have this caveat.
  *
  * `w_as_number` retrieves a value as a `w_int` number.
@@ -381,9 +382,9 @@ int w_is_number(W_value *val);
  *
  * * `int w_return_val(W_runtime *rt, W_value *val)`
  * * `int w_return_number(W_runtime *rt, w_int num)`
- * * `int w_return_stringl(W_runtime *rt, const char *str, size_t len)`
+ * * `int w_return_stringl(W_runtime *rt, const char *str, unsigned int len)`
  * * `int w_return_string(W_runtime *rt, const char *str)`
- * * `char *w_return_alloc(W_runtime *rt, size_t len)`
+ * * `char *w_return_alloc(W_runtime *rt, unsigned int len)`
  *
  * `w_return_val` sets the return value of a function to a `W_value`.
  * `w_return_number` sets it to a number. `w_return_stringl` and
@@ -395,9 +396,9 @@ int w_is_number(W_value *val);
  */
 int w_return_val(W_runtime *rt, W_value *val);
 int w_return_number(W_runtime *rt, w_int num);
-int w_return_stringl(W_runtime *rt, const char *str, size_t len);
+int w_return_stringl(W_runtime *rt, const char *str, unsigned int len);
 int w_return_string(W_runtime *rt, const char *str);
-char *w_return_alloc(W_runtime *rt, size_t len);
+char *w_return_alloc(W_runtime *rt, unsigned int len);
 
 /**
  * ### Handling errors

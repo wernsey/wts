@@ -7,7 +7,7 @@ CFLAGS=
 LDFLAGS=
 
 # Add your source files here:
-SOURCES=wts.c main.c getopt.c
+SOURCES=wts.c main.c getopt.c io.c
 OBJECTS=$(SOURCES:.c=.o)
 
 EXECUTABLE=wts
@@ -36,6 +36,7 @@ $(EXECUTABLE): $(OBJECTS)
 wts.o: wts.c wts.h
 main.o: main.c getopt.h wts.h
 getopt.o: getopt.c
+io.o: io.c seqio.h
 
 .PHONY : clean
 

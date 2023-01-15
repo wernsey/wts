@@ -10,7 +10,7 @@ LFLAGS= -T -W
 #LFLAGS=
 #endif
 
-OBJ=wts.o main.o getopt.o
+OBJ=wts.o main.o getopt.o io.o
 
 wts: $(OBJ)
 	ln $(LFLAGS) $(OBJ) -lc -o wts
@@ -25,3 +25,4 @@ clean:
 getopt.o: getopt.c
 main.o: main.c getopt.h wts.h
 wts.o: wts.c wts.h
+io.o: io.c seqio.h

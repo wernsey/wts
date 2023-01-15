@@ -12,10 +12,10 @@ tc_path=c:\tc
 DEBUG=1
 
 cflags= -m$(mdl)
-lflags= $(tc_path)\lib\c0$(mdl) /d
+lflags= /d
 
-source = wts.c main.c getopt.c
-objects = wts.obj main.obj getopt.obj
+source = wts.c main.c getopt.c io.c
+objects = wts.obj main.obj getopt.obj io.obj
 
 !if $d(DEBUG)
 cflags= $(cflags) -N -y -v
@@ -26,7 +26,7 @@ lflags= $(lflags) /x
 !endif
 
 wts.exe : $(objects)
-	tlink $(lflags) $(objects), $*, , $(tc_path)\lib\c$(mdl)
+	tlink $(lflags) $(tc_path)\lib\c0$(mdl) $(objects), $*, , $(tc_path)\lib\c$(mdl)
 
 debug:
 	make -DDEBUG=1
@@ -36,6 +36,7 @@ debug:
 
 wts.obj: wts.c wts.h
 main.obj: main.c wts.h
+io.obj: io.c seqio.h
 
 clean:
 	-del *.obj
