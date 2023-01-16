@@ -1,9 +1,20 @@
 #include <stdio.h>
 
 /**
- * ## Sequential Text file functions
+ * ## Sequential Text File Functions
  *
  * Functions for working with Sequential Text Files.
+ *
+ * These files contain lines, each line containing a series of fields separated
+ * by commas. The fields themselves can be numeric or strings delimited by double
+ * quotes.
+ *
+ * This is an example of such a file:
+ *
+ * ```
+ * "Orc",9,12,"rusty sword"
+ * "Cave Troll",12,14,"club"
+ * ```
  *
  * These functions are available if the optional **io.c** is included and
  * `register_io_funs()` is called after `w_init_stdlib()`.
