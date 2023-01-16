@@ -526,7 +526,7 @@ static int get_token(Parser *parser) {
                 c = get_char(parser);
                 if(!c || c == '\n' || c == EOF) {
                     w_error("%u: unterminated string constant", parser->line);
-					return TT_ERROR;
+                    return TT_ERROR;
                 }
                 switch(c) {
                     case 'a' : parser->lexeme[parser->lpos++] = '\a'; break;
@@ -537,7 +537,7 @@ static int get_token(Parser *parser) {
                     case 'r' : parser->lexeme[parser->lpos++] = '\r'; break;
                     case 't' : parser->lexeme[parser->lpos++] = '\t'; break;
                     case 'v' : parser->lexeme[parser->lpos++] = '\v'; break;
-					/* TODO: JSON/JavaScript-style \uXXXX UTF-8 escapes (with surrogate pairs) */
+                    /* TODO: JSON/JavaScript-style \uXXXX UTF-8 escapes (with surrogate pairs) */
                     default : parser->lexeme[parser->lpos++] = c; break;
                 }
             } else {
@@ -2037,12 +2037,12 @@ int w_is_string(W_value *val) {
 
 const char *w_as_string(W_runtime *rt, W_value *val) {
     if(val->type == WV_DSTR) {
-		return CHAR_PTR(val->v.sp);
+        return CHAR_PTR(val->v.sp);
     } else if(val->type == WV_CSTR) {
         return REAL_ADDR(rt->meta, val->v.sp);
     } else {
-		return "";
-	}
+        return "";
+    }
 }
 
 const char *w_as_string_cvrt(W_runtime *rt, W_value *val, char buffer[], unsigned int bufsize) {
@@ -2709,7 +2709,7 @@ static int bif_lset(W_runtime *rt, int argc, W_value *argv) {
  * :   Adds one or more `item`s to the end of a list.
  */
 static int bif_ladd(W_runtime *rt, int argc, W_value *argv) {
-    const char *str, *elem;
+    const char *str, *elem, delim[] = {LIST_DELIM, '\0'};
 #if W_REENTRANT
     char buffer1[W_STR_SIZE+1], buffer2[W_STR_SIZE+1];
 #endif
@@ -2721,7 +2721,7 @@ static int bif_ladd(W_runtime *rt, int argc, W_value *argv) {
         return w_error("%u: LADD() expects a string and items as arguments", w_current_line(rt));
     str = w_as_string_cvrt(rt, &argv[0], buffer2, sizeof(buffer2));
     alen = strlen(str);
-    if(alen > 0 && str[alen - 1] == ';')
+    if(alen > 0 && str[alen - 1] == LIST_DELIM)
         alen--;
     memcpy(buffer1, str, alen);
 
@@ -2734,7 +2734,7 @@ static int bif_ladd(W_runtime *rt, int argc, W_value *argv) {
 
         if(blen == 0 && i == argc-1) {
             /* edge case for adding an empty item to the end */
-            elem = ";";
+            elem = delim;
             blen = 1;
         }
 
@@ -2743,7 +2743,7 @@ static int bif_ladd(W_runtime *rt, int argc, W_value *argv) {
             return w_error("%u: LADD() result is too long", w_current_line(rt));
 
         if(alen) {
-            memcpy(buffer1 + alen, ";", 1);
+            buffer1[alen] = LIST_DELIM;
             memcpy(buffer1 + alen + 1, elem, blen);
             alen += blen + 1;
         } else {
@@ -2899,8 +2899,8 @@ static int bif_gc(W_runtime *rt, int argc, W_value *argv) {
  *     For example, `VSET("var", "a value")` has the same effect as
  *     `var = "a value"`, though with a slight performance penalty.
  *
- *     If there's no variable named "var" in the interpreter then
- *     the funtion has no effect.
+ *     If there's no variable named `var` in the script then the
+ *     funtion has no effect.
  */
 static int bif_vset(W_runtime *rt, int argc, W_value *argv) {
 #if W_REENTRANT
@@ -2940,6 +2940,14 @@ static int bif_vget(W_runtime *rt, int argc, W_value *argv) {
         return w_return_val(rt, var);
     return w_return_stringl(rt, "", 0);
 }
+
+/**
+ * !!! note:
+ *     WTS provides the `@` operator as syntactic sugar to _stringify_ an identifier for
+ *     use with functions like `CALL()`, `VSET()` and `VGET()`: The expression `@variable`
+ *     is equivalent to `"variable"`, so one can use, for example, `VGET(@variable)`
+ *     rather than `VGET("variable")`
+ */
 
 void w_init_stdlib() {
     w_add_function("ERROR", bif_error);
