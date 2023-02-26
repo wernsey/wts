@@ -50,7 +50,20 @@ That is, the total number of functions that can be registered through `w_add_fun
 #define MAX_FUNCTIONS   64
 
 /* Operators recognised by the lexer */
-#define OPERATORS "+-*/&()=<>,;:@"
+#define OPERATORS "+-*/&()[]=<>,;:@"
+
+/* These compilers don't have snprintf and vsnprintf */
+#if defined(__TURBOC__) || defined(__WATCOMC__) || defined(AZTEC_C)
+#  define NO_SNPRINTF
+#endif
+
+#if defined(__GNUC__) || defined(__clang__)
+/* I'm cheating a bit here: snprintf and vsnprintf are not defined in stdio.h if
+you're compiling with C89 compatibility (under Linux specifically), but they are
+in libc, so I just put the prototypes here. */
+int snprintf(char * s, size_t n, const char * format, ...);
+int vsnprintf(char * s, size_t n, const char * format, va_list arg);
+#endif
 
 /* These compilers don't have snprintf and vsnprintf */
 #if defined(__TURBOC__) || defined(__WATCOMC__) || defined(AZTEC_C)
@@ -174,6 +187,7 @@ enum TokenType {
     TT_AND, TT_OR, TT_NOT,
     TT_MOD,
     TT_NEQ, TT_LE, TT_GE,
+    TT_DIM,
 };
 
 static struct Keyword {
@@ -182,6 +196,7 @@ static struct Keyword {
 } keywords[] = {
     /* This list needs to stay sorted for the bsearch to work */
     {"AND", TT_AND},
+    {"DIM", TT_DIM},
     {"ELSE", TT_ELSE},
     {"END", TT_END},
     {"GOSUB", TT_GOSUB},
@@ -214,6 +229,7 @@ typedef enum {
     I_ADD, I_SUB, I_MUL, I_DIV, I_MOD, I_CAT,
     I_AND, I_OR, I_NOT,
     I_CMPEQ, I_CMPLT, I_CMPLE,
+    I_DIM, I_ASET, I_AGET,
 } Instruction;
 
 typedef struct W_variable_meta {
@@ -769,8 +785,9 @@ static int parse_expr(Parser *parser) {
 
 static int parse_stmt(Parser *parser, w_ptr name) {
     w_ptr a, a2;
+    W_variable_meta *var;
+
     if(name || accept(parser, TT_ID)) {
-        W_variable_meta *var;
 
         if(!name) {
             name = intern_string(parser, parser->lexeme, parser->lpos);
@@ -855,6 +872,26 @@ noargs:
         } else {
             *((w_ptr *)(parser->code + a)) = parser->ncode;
         }
+    } else if(accept(parser, TT_DIM)) {
+
+        if(!expect(parser, TT_ID)) return 0;
+        name = intern_string(parser, parser->lexeme, parser->lpos);
+        if(name == EMIT_ERROR) return 0;
+
+        a = get_variable(parser, parser->lexeme);
+        if(!a) return 0;
+
+        var = REAL_ADDR(parser->meta, a);
+
+        if(!expect(parser, '[')) return 0;
+
+        if(!expect(parser, TT_INT)) return 0;
+
+        w_int value = atoi(parser->lexeme);
+        EMIT_OPR(parser, I_PUSHN, value);
+        if(!expect(parser, ']')) return 0;
+
+        EMIT_PTR(parser, I_DIM, var->index);
 
     } else
         return w_error("%u: statement expected", parser->line);
@@ -1203,6 +1240,21 @@ static void dump_bytecode(const W_bytecode *bc) {
             case I_CMPEQ : w_printf("%-8s\n", "CMPEQ"); break;
             case I_CMPLT : w_printf("%-8s\n", "CMPLT"); break;
             case I_CMPLE : w_printf("%-8s\n", "CMPLE"); break;
+
+            case I_DIM :
+                w_printf("%-8s %-4d ; ", "DIM", operand);
+                a = metahdr->vars;
+                while(a) {
+                    W_variable_meta *var = REAL_ADDR(meta, a);
+                    if(var->index == operand) {
+                        char *vname = REAL_ADDR(meta, var->name + sizeof(struct W_string_head));
+                        out_string(vname);
+                        break;
+                    }
+                    a = var->next;
+                }
+                w_print_fun("\n");
+                break;
         }
     }
 }
