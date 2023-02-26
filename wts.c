@@ -65,19 +65,6 @@ int snprintf(char * s, size_t n, const char * format, ...);
 int vsnprintf(char * s, size_t n, const char * format, va_list arg);
 #endif
 
-/* These compilers don't have snprintf and vsnprintf */
-#if defined(__TURBOC__) || defined(__WATCOMC__) || defined(AZTEC_C)
-#  define NO_SNPRINTF
-#endif
-
-#if defined(__GNUC__) || defined(__clang__)
-/* I'm cheating a bit here: snprintf and vsnprintf are not defined in stdio.h if
-you're compiling with C89 compatibility (under Linux specifically), but they are
-in libc, so I just put the prototypes here. */
-int snprintf(char * s, size_t n, const char * format, ...);
-int vsnprintf(char * s, size_t n, const char * format, va_list arg);
-#endif
-
 int w_debug_info = 1;
 
 int (*W_rand_fun)() = rand;
