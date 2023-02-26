@@ -3,7 +3,9 @@
 WTS - What The Script!?
 
 */
-
+#ifdef _MSC_VER
+#  define _CRT_SECURE_NO_WARNINGS
+#endif
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -49,6 +51,19 @@ That is, the total number of functions that can be registered through `w_add_fun
 
 /* Operators recognised by the lexer */
 #define OPERATORS "+-*/&()=<>,;:@"
+
+/* These compilers don't have snprintf and vsnprintf */
+#if defined(__TURBOC__) || defined(__WATCOMC__) || defined(AZTEC_C)
+#  define NO_SNPRINTF
+#endif
+
+#if defined(__GNUC__) || defined(__clang__)
+/* I'm cheating a bit here: snprintf and vsnprintf are not defined in stdio.h if
+you're compiling with C89 compatibility (under Linux specifically), but they are
+in libc, so I just put the prototypes here. */
+int snprintf(char * s, size_t n, const char * format, ...);
+int vsnprintf(char * s, size_t n, const char * format, va_list arg);
+#endif
 
 int w_debug_info = 1;
 
@@ -112,7 +127,7 @@ int w_printf(const char *fmt, ...) {
 #endif
     va_list arg;
     va_start(arg, fmt);
-#if defined(__TURBOC__) || defined(__WATCOMC__) || defined(AZTEC_C)
+#if NO_SNPRINTF
     vsprintf(buffer1, fmt, arg);
 #else
     vsnprintf(buffer1, sizeof buffer1, fmt, arg);
@@ -129,7 +144,7 @@ int w_error(const char *fmt, ...) {
 #endif
     va_list arg;
     va_start(arg, fmt);
-#if defined(__TURBOC__) || defined(__WATCOMC__) || defined(AZTEC_C)
+#if NO_SNPRINTF
     vsprintf(buffer1, fmt, arg);
 #else
     vsnprintf(buffer1, sizeof buffer1, fmt, arg);
@@ -2030,7 +2045,6 @@ w_int w_get_variable_number(W_runtime *rt, const char *name) {
     return 0;
 }
 
-
 int w_is_string(W_value *val) {
     return val->type == WV_DSTR || val->type == WV_CSTR;
 }
@@ -2047,7 +2061,7 @@ const char *w_as_string(W_runtime *rt, W_value *val) {
 
 const char *w_as_string_cvrt(W_runtime *rt, W_value *val, char buffer[], unsigned int bufsize) {
     if(val->type == WV_NUM) {
-#if defined(__TURBOC__) || defined(__WATCOMC__) || defined(AZTEC_C)
+#if NO_SNPRINTF
         sprintf(buffer, "%d", val->v.n);
         assert(strlen(buffer) < bufsize);
 #else
