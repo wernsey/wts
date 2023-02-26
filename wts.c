@@ -3,6 +3,12 @@
 WTS - What The Script!?
 
 */
+
+/*
+TODO: If you use an array in artihmetic, it will just fail silently
+treating it as 0, so maybe fix that next.
+*/
+
 #ifdef _MSC_VER
 #  define _CRT_SECURE_NO_WARNINGS
 #endif
@@ -1555,21 +1561,21 @@ typedef struct HeapArray {
 } HeapArray;
 
 #if DEBUG_GC
-static void gc_debug_strings(W_runtime *rt) {
+static void gc_debug_memory(W_runtime *rt) {
     w_ptr addr = rt->heap;
     while(addr < rt->bump) {
         HeapObj *obj = REAL_ADDR(rt->ram, addr);
         if(obj->type == HO_STRING) {
             char *str = REAL_ADDR(rt->ram, addr + sizeof(struct HeapObj));
-            printf("@ %04X [%04X]: \"%s\"\n", addr, obj->mark, str);
+            printf("@ %04X:%d [%04X]: \"%s\"\n", addr, obj->size, obj->mark, str);
         } else if(obj->type == HO_ARRAY) {
             int i;
             HeapArray *arr = (HeapArray*)obj;
-            printf("@ %04X [%04X]: Array[%d]\n", addr, obj->mark, arr->dim);
+            printf("@ %04X:%d [%04X]: Array[%d]\n", addr, obj->size, obj->mark, arr->dim);
             for(i = 0; i < arr->dim; i++) {
                 W_value *val = &arr->values[i];
                 if(val->type == WV_DSTR) {
-                    printf(" > Array[%d] => [%04X]\n", i, val->v.sp);
+                    printf("    * [%d] => [%04X]\n", i, val->v.sp);
                 }
             }
         } else {
@@ -1581,7 +1587,7 @@ static void gc_debug_strings(W_runtime *rt) {
     }
 }
 #else
-#  define gc_debug_strings(x)
+#  define gc_debug_memory(x)
 #endif
 
 /*
@@ -1640,7 +1646,7 @@ static unsigned int garbage_collect(W_runtime *rt) {
             }
         }
     }
-    gc_debug_strings(rt);
+    gc_debug_memory(rt);
 
     /* Step 1: Compute the forwarding pointer */
 #if DEBUG_GC
@@ -1659,7 +1665,7 @@ static unsigned int garbage_collect(W_runtime *rt) {
         }
         addr += obj->size;
     }
-    gc_debug_strings(rt);
+    gc_debug_memory(rt);
 
     /* Step 2: Update the pointers */
 #if DEBUG_GC
@@ -1700,7 +1706,10 @@ static unsigned int garbage_collect(W_runtime *rt) {
 #endif
     addr = rt->heap;
     while(addr < rt->bump) {
+        w_uint size;
         obj = REAL_ADDR(rt->ram, addr);
+        size = obj->size;
+        assert(size > 0);
         if(obj->mark) {
 #if DEBUG_GC
             w_printf("Moving: %04X => %04X\n", addr, obj->mark);
@@ -1711,14 +1720,14 @@ static unsigned int garbage_collect(W_runtime *rt) {
             obj->mark = 0;
             memmove(dest, obj, obj->size);
         }
-        addr += obj->size;
+        addr += size;
     }
 
     rt->bump = bump;
 
 #if DEBUG_GC
     w_printf("New bump: %04X\n", rt->bump);
-    gc_debug_strings(rt);
+    gc_debug_memory(rt);
     w_printf("Garbage collecting done. %u bytes reclaimed\n", initial - rt->bump);
 #endif
     return initial - rt->bump;
@@ -2151,7 +2160,7 @@ int w_show_variables(W_runtime *rt) {
             HeapArray *array;
             int i;
             array = REAL_ADDR(rt->ram, val->v.ap);
-            w_printf("%-16s[%d] = [", vname, array->dim);
+            w_printf("%-16s DIM[%d] = [", vname, array->dim);
             for(i = 0; i < array->dim; i++) {
                 val = &array->values[i];
                 if(val->type == WV_NUM) {
@@ -2261,6 +2270,9 @@ const char *w_as_string_cvrt(W_runtime *rt, W_value *val, char buffer[], unsigne
         strncpy(buffer, "DEADBEEF", bufsize - 1);
 #endif
         return REAL_ADDR(rt->meta, val->v.sp);
+    } else if(val->type == WV_ARR) {
+        buffer[0] = '\0';
+        return buffer;
     }
     assert(val->type == WV_DSTR); /* We don't expect any WV_PTRs */
     return strncpy(buffer, CHAR_PTR(val->v.sp), bufsize-1);
@@ -2275,9 +2287,15 @@ w_int w_as_number(W_runtime *rt, W_value *val) {
         return atoi(CHAR_PTR(val->v.sp));
     } else if(val->type == WV_CSTR) {
         return atoi(REAL_ADDR(rt->meta, val->v.sp));
+    } else if(val->type == WV_ARR) {
+        return 0;
     }
     assert(val->type == WV_NUM);
     return val->v.n;
+}
+
+int w_is_array(W_value *val) {
+    return val->type == WV_ARR;
 }
 
 int w_return_val(W_runtime *rt, W_value *val) {
@@ -2335,6 +2353,8 @@ static int bif_print(W_runtime *rt, int argc, W_value *argv) {
             w_printf("%d", w_as_number(rt, &argv[i]));
         } else if(argv[i].type == WV_DSTR || argv[i].type == WV_CSTR) {
             w_print_fun(w_as_string_cvrt(rt, &argv[i], buffer1, sizeof buffer1));
+        } else if(argv[i].type == WV_ARR) {
+            w_print_fun("[ARRAY]");
         }
         if(i < argc-1) w_print_fun(" ");
     }
