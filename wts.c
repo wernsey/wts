@@ -643,10 +643,16 @@ static int parse_atom(Parser *parser) {
         a = get_variable(parser, parser->lexeme);
         if(!a) return 0;
         var = REAL_ADDR(parser->meta, a);
-        EMIT_PTR(parser, I_PUSHV, var->index);
-        if(accept(parser, '(')) {
-            char *name = REAL_ADDR(parser->meta, var->name + sizeof(struct W_string_head));
-            return w_error("%u: call to undefined function `%s`", parser->line, name);
+        if(accept(parser, '[')) {
+            if(!parse_expr(parser)) return 0;
+            if(!expect(parser, ']')) return 0;
+            EMIT_PTR(parser, I_AGET, var->index);
+        } else {
+            EMIT_PTR(parser, I_PUSHV, var->index);
+            if(accept(parser, '(')) {
+                char *name = REAL_ADDR(parser->meta, var->name + sizeof(struct W_string_head));
+                return w_error("%u: call to undefined function `%s`", parser->line, name);
+            }
         }
     } else if(accept(parser, '(')) {
         if(!parse_expr(parser)) return 0;
@@ -786,12 +792,21 @@ static int parse_stmt(Parser *parser, w_ptr name) {
 
         var = REAL_ADDR(parser->meta, a);
 
-        if(!accept(parser, '=')) {
-            char *name = REAL_ADDR(parser->meta, var->name + sizeof(struct W_string_head));
-            return w_error("%u: '=' expected, or call to undefined function `%s`", parser->line, name);
+        if(accept(parser, '[')) {
+            if(!parse_expr(parser)) return 0;
+            if(!expect(parser, ']')) return 0;
+            if(!expect(parser, '=')) return 0;
+            if(!parse_expr(parser)) return 0;
+            EMIT_PTR(parser, I_ASET, var->index);
+        } else {
+
+            if(!accept(parser, '=')) {
+                char *name = REAL_ADDR(parser->meta, var->name + sizeof(struct W_string_head));
+                return w_error("%u: '=' expected, or call to undefined function `%s`", parser->line, name);
+            }
+            if(!parse_expr(parser)) return 0;
+            EMIT_PTR(parser, I_POPV, var->index);
         }
-        if(!parse_expr(parser)) return 0;
-        EMIT_PTR(parser, I_POPV, var->index);
     } else if(accept(parser, TT_FUNCTION)) {
         w_uint nargs = 0, fi = parser->last_fun;
         if(!peek(parser, TT_NEWLINE) && !peek(parser, TT_EOF)) {
@@ -1228,8 +1243,11 @@ static void dump_bytecode(const W_bytecode *bc) {
             case I_CMPLT : w_printf("%-8s\n", "CMPLT"); break;
             case I_CMPLE : w_printf("%-8s\n", "CMPLE"); break;
 
-            case I_DIM :
-                w_printf("%-8s %-4d ; ", "DIM", operand);
+            case I_DIM : case I_ASET : case I_AGET: {
+                char *name = "DIM";
+                if(opcode == I_ASET) name = "ASET";
+                else if(opcode == I_AGET) name = "AGET";
+                w_printf("%-8s %-4d ; ", name, operand);
                 a = metahdr->vars;
                 while(a) {
                     W_variable_meta *var = REAL_ADDR(meta, a);
@@ -1241,7 +1259,7 @@ static void dump_bytecode(const W_bytecode *bc) {
                     a = var->next;
                 }
                 w_print_fun("\n");
-                break;
+            } break;
         }
     }
 }
