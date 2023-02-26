@@ -81,9 +81,10 @@ typedef struct W_bytecode {
 typedef struct W_value {
     W_type type;
     union {
-        w_int n;
+        w_int   n;
         w_ptr   p;
         w_ptr   sp;
+        w_ptr   ap;
     } v;
 } W_value;
 

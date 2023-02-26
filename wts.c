@@ -127,7 +127,7 @@ int w_printf(const char *fmt, ...) {
 #endif
     va_list arg;
     va_start(arg, fmt);
-#if NO_SNPRINTF
+#ifdef NO_SNPRINTF
     vsprintf(buffer1, fmt, arg);
 #else
     vsnprintf(buffer1, sizeof buffer1, fmt, arg);
@@ -144,7 +144,7 @@ int w_error(const char *fmt, ...) {
 #endif
     va_list arg;
     va_start(arg, fmt);
-#if NO_SNPRINTF
+#ifdef NO_SNPRINTF
     vsprintf(buffer1, fmt, arg);
 #else
     vsnprintf(buffer1, sizeof buffer1, fmt, arg);
@@ -875,7 +875,7 @@ noargs:
             *((w_ptr *)(parser->code + a)) = parser->ncode;
         }
     } else if(accept(parser, TT_DIM)) {
-
+        w_int value;
         if(!expect(parser, TT_ID)) return 0;
         name = intern_string(parser, parser->lexeme, parser->lpos);
         if(name == EMIT_ERROR) return 0;
@@ -889,7 +889,7 @@ noargs:
 
         if(!expect(parser, TT_INT)) return 0;
 
-        w_int value = atoi(parser->lexeme);
+        value = atoi(parser->lexeme);
         EMIT_OPR(parser, I_PUSHN, value);
         if(!expect(parser, ']')) return 0;
 
@@ -1539,19 +1539,43 @@ error:
 
 #define MAX_STACK   16
 
+typedef enum {HO_STRING, HO_ARRAY} HOType;
+
 typedef struct HeapObj {
+    /* Maybe we can combine the type and the size to save some space? */
+    HOType type;
     w_uint size;
     w_ptr mark;
 } HeapObj;
+
+typedef struct HeapArray {
+    HeapObj obj;
+    w_uint  dim;
+    W_value values[];
+} HeapArray;
 
 #if DEBUG_GC
 static void gc_debug_strings(W_runtime *rt) {
     w_ptr addr = rt->heap;
     while(addr < rt->bump) {
         HeapObj *obj = REAL_ADDR(rt->ram, addr);
-
-        char *str = REAL_ADDR(rt->ram, addr + sizeof(struct HeapObj));
-        printf("@ %04X [%04X]: \"%s\"\n", addr, obj->mark, str);
+        if(obj->type == HO_STRING) {
+            char *str = REAL_ADDR(rt->ram, addr + sizeof(struct HeapObj));
+            printf("@ %04X [%04X]: \"%s\"\n", addr, obj->mark, str);
+        } else if(obj->type == HO_ARRAY) {
+            int i;
+            HeapArray *arr = (HeapArray*)obj;
+            printf("@ %04X [%04X]: Array[%d]\n", addr, obj->mark, arr->dim);
+            for(i = 0; i < arr->dim; i++) {
+                W_value *val = &arr->values[i];
+                if(val->type == WV_DSTR) {
+                    printf(" > Array[%d] => [%04X]\n", i, val->v.sp);
+                }
+            }
+        } else {
+            /* should never happen... */
+            w_printf("error: Unexpected heap object\n");
+        }
 
         addr += obj->size;
     }
@@ -1567,12 +1591,13 @@ References:
 https://en.wikipedia.org/wiki/Mark-compact_algorithm#LISP2_algorithm
 https://github.com/munificent/lisp2-gc
 
-My implementation is simpler in that, since there are only strings in
-the heap, there's no need to chase pointers within the heap objects.
+This interpreter only had strings on the heap initially, so I could
+simplify it, but now that I added arrays
 */
 static unsigned int garbage_collect(W_runtime *rt) {
-    w_ptr addr, bump, i, count, initial;
+    w_ptr addr, bump, i, j, count, initial;
     HeapObj *obj, *dest;
+    HeapArray *arr;
 
     /* I rely on rt->heap to be non-zero so that
     0 values can be used for unreachable objects */
@@ -1584,16 +1609,35 @@ static unsigned int garbage_collect(W_runtime *rt) {
 #if DEBUG_GC
     w_printf("Garbage collecting... (%u + %u = %u)\n", rt->nvars, rt->sp, count);
 
-    /* Step 0: Mark all the reachable strings... */
+    /* Step 0: Mark all the reachable objects... */
     w_printf("Step 0...\n");
 #endif
     for(i = 0; i < count; i++) {
         if(rt->variables[i].type == WV_DSTR) {
             obj = REAL_ADDR(rt->ram, rt->variables[i].v.sp);
+            assert(obj->type == HO_STRING);
             obj->mark = 0xFFFF;
 #if DEBUG_GC
             w_printf("Marked [%d]: %04X => %04X\n", i, rt->variables[i].v.sp, obj->mark);
 #endif
+        } else if(rt->variables[i].type == WV_ARR) {
+            obj = REAL_ADDR(rt->ram, rt->variables[i].v.ap);
+            assert(obj->type == HO_ARRAY);
+            obj->mark = 0xFFFF;
+#if DEBUG_GC
+            w_printf("Marked [%d]: %04X => %04X (Array)\n", i, rt->variables[i].v.ap, obj->mark);
+#endif
+            arr = (HeapArray*)obj;
+            for(j = 0; j < arr->dim; j++) {
+                W_value *val = &arr->values[j];
+                if(val->type == WV_DSTR) {
+                    HeapObj *sobj = REAL_ADDR(rt->ram, val->v.ap);
+                    sobj->mark = 0xFFFF;
+#if DEBUG_GC
+                    w_printf("Marked [%d:%d]: %04X => %04X (Array element)\n", i, j, val->v.ap, sobj->mark);
+#endif
+                }
+            }
         }
     }
     gc_debug_strings(rt);
@@ -1629,6 +1673,24 @@ static unsigned int garbage_collect(W_runtime *rt) {
             w_printf("Updating [%d]: %04X => %04X\n", i, rt->variables[i].v.sp, obj->mark);
 #endif
             rt->variables[i].v.sp = obj->mark;
+        } else if(rt->variables[i].type == WV_ARR) {
+            obj = REAL_ADDR(rt->ram, rt->variables[i].v.ap);
+            assert(obj->mark);
+            rt->variables[i].v.sp = obj->mark;
+#if DEBUG_GC
+            w_printf("Updating [%d]: %04X => %04X (Array)\n", i, rt->variables[i].v.sp, obj->mark);
+#endif
+            arr = (HeapArray*)obj;
+            for(j = 0; j < arr->dim; j++) {
+                W_value *val = &arr->values[j];
+                if(val->type == WV_DSTR) {
+                    HeapObj *tobj = REAL_ADDR(rt->ram, val->v.ap);
+                    val->v.ap = tobj->mark;
+#if DEBUG_GC
+                    w_printf("Updating [%d:%d]: %04X => %04X (Array element)\n", i, j, val->v.ap, tobj->mark);
+#endif
+                }
+            }
         }
     }
 
@@ -1664,7 +1726,7 @@ static unsigned int garbage_collect(W_runtime *rt) {
 
 #define ALIGN(x)  (((x) + 1) & 0xFFFE)
 
-static w_ptr rt_alloc(W_runtime *rt, w_uint size) {
+static w_ptr rt_alloc(W_runtime *rt, HOType type, w_uint size) {
     w_uint tsize = ALIGN(sizeof(struct HeapObj) + size);
     /* Of course, the above makes the assumption that rt->ram[] is aligned */
     HeapObj *obj;
@@ -1684,6 +1746,7 @@ static w_ptr rt_alloc(W_runtime *rt, w_uint size) {
     addr = rt->bump;
     rt->bump += tsize;
     obj = REAL_ADDR(rt->ram, addr);
+    obj->type = type;
     obj->size = tsize;
     obj->mark = 0;
     return addr;
@@ -1929,7 +1992,7 @@ static int run(W_runtime *rt, w_ptr pc) {
                 cvt2[len] = '\0';
                 assert(strlen(cvt2) == len);
 
-                stack[rt->sp].v.sp = rt_alloc(rt, len + 1);
+                stack[rt->sp].v.sp = rt_alloc(rt, HO_STRING, len + 1);
                 stack[rt->sp].type = WV_DSTR;
                 if(!stack[rt->sp].v.sp) return 0;
                 strcpy(CHAR_PTR(stack[rt->sp].v.sp), cvt2);
@@ -1965,6 +2028,56 @@ static int run(W_runtime *rt, w_ptr pc) {
                 stack[rt->sp].type = WV_NUM;
                 stack[rt->sp].v.n = c;
                 rt->sp++;
+            } break;
+
+            case I_DIM : {
+                HeapArray *array;
+                w_int dim, j;
+                assert(rt->sp >= 1);
+                dim = w_as_number(rt, &stack[--rt->sp]);
+                var = &rt->variables[operand];
+                var->type = WV_ARR;
+                var->v.ap = rt_alloc(rt, HO_ARRAY, sizeof(HeapArray) + dim * sizeof(W_value));
+                if(!var->v.ap)
+                    return 0;
+                array = REAL_ADDR(rt->ram, var->v.ap);
+                array->dim = dim;
+                for(j = 0; j < dim; j++) {
+                    array->values[j].type = WV_NUM;
+                    array->values[j].v.n = 0;
+                }
+            } break;
+            case I_ASET : {
+                HeapArray *array;
+                int index;
+                W_value *val;
+                var = &rt->variables[operand];
+                if(var->type != WV_ARR)
+                    return w_error("%u: not an array on lhs", find_line(rt, pc));
+                array = REAL_ADDR(rt->ram, var->v.ap);
+                val = &stack[--rt->sp];
+                index = w_as_number(rt, &stack[--rt->sp]);
+                if(index <= 0 || index > array->dim)
+                    return w_error("%u: array index out of bounds", find_line(rt, pc));
+                var = &array->values[index - 1];
+                var->type = val->type;
+                var->v = val->v;
+            } break;
+            case I_AGET : {
+                HeapArray *array;
+                int index;
+                var = &rt->variables[operand];
+                if(var->type != WV_ARR)
+                    return w_error("%u: not an array on rhs", find_line(rt, pc));
+                array = REAL_ADDR(rt->ram, var->v.ap);
+                index = w_as_number(rt, &stack[--rt->sp]);
+                if(index <= 0 || index > array->dim)
+                    return w_error("%u: array index out of bounds", find_line(rt, pc));
+                var = &array->values[index - 1];
+                stack[rt->sp].type = var->type;
+                stack[rt->sp].v = var->v;
+                rt->sp++;
+
             } break;
 
             default:
@@ -2034,6 +2147,22 @@ int w_show_variables(W_runtime *rt) {
             w_printf("%-16s = \"", vname);
             out_string(w_as_string_cvrt(rt, val, buffer1, sizeof(buffer1)));
             w_print_fun("\"\n");
+        } else if(val->type == WV_ARR) {
+            HeapArray *array;
+            int i;
+            array = REAL_ADDR(rt->ram, val->v.ap);
+            w_printf("%-16s[%d] = [", vname, array->dim);
+            for(i = 0; i < array->dim; i++) {
+                val = &array->values[i];
+                if(val->type == WV_NUM) {
+                    w_printf("%d, ", w_as_number(rt, val));
+                } else if(val->type == WV_DSTR || val->type == WV_CSTR) {
+                    w_print_fun("\"");
+                    out_string(w_as_string_cvrt(rt, val, buffer1, sizeof(buffer1)));
+                    w_print_fun("\", ");
+                }
+            }
+            w_print_fun("]\n");
         }
 
         a = var->next;
@@ -2061,7 +2190,7 @@ int w_set_variable_stringl(W_runtime *rt, const char *name, const char *str, uns
     W_value *val = w_get_variable(rt, name);
     if(val) {
         char *buf;
-        val->v.sp = rt_alloc(rt, len + 1);
+        val->v.sp = rt_alloc(rt, HO_STRING, len + 1);
         if(!val->v.sp) return 0;
         buf = CHAR_PTR(val->v.sp);
         val->type = WV_DSTR;
@@ -2118,7 +2247,7 @@ const char *w_as_string(W_runtime *rt, W_value *val) {
 
 const char *w_as_string_cvrt(W_runtime *rt, W_value *val, char buffer[], unsigned int bufsize) {
     if(val->type == WV_NUM) {
-#if NO_SNPRINTF
+#ifdef NO_SNPRINTF
         sprintf(buffer, "%d", val->v.n);
         assert(strlen(buffer) < bufsize);
 #else
@@ -2164,7 +2293,7 @@ int w_return_number(W_runtime *rt, w_int num) {
 
 char *w_return_alloc(W_runtime *rt, unsigned int len) {
     char *s;
-    rt->variables[0].v.sp = rt_alloc(rt, len + 1);
+    rt->variables[0].v.sp = rt_alloc(rt, HO_STRING, len + 1);
     if(!rt->variables[0].v.sp)
         return NULL;
     rt->variables[0].type = WV_DSTR;
