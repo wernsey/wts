@@ -649,16 +649,14 @@ static int parse_atom(Parser *parser) {
         a = get_variable(parser, parser->lexeme);
         if(!a) return 0;
         var = REAL_ADDR(parser->meta, a);
+        EMIT_PTR(parser, I_PUSHV, var->index);
         if(accept(parser, '[')) {
             if(!parse_expr(parser)) return 0;
             if(!expect(parser, ']')) return 0;
-            EMIT_PTR(parser, I_AGET, var->index);
-        } else {
-            EMIT_PTR(parser, I_PUSHV, var->index);
-            if(accept(parser, '(')) {
-                char *name = REAL_ADDR(parser->meta, var->name + sizeof(struct W_string_head));
-                return w_error("%u: call to undefined function `%s`", parser->line, name);
-            }
+            EMIT(parser, I_AGET);
+        } else if(accept(parser, '(')) {
+            char *name = REAL_ADDR(parser->meta, var->name + sizeof(struct W_string_head));
+            return w_error("%u: call to undefined function `%s`", parser->line, name);
         }
     } else if(accept(parser, '(')) {
         if(!parse_expr(parser)) return 0;
@@ -799,11 +797,12 @@ static int parse_stmt(Parser *parser, w_ptr name) {
         var = REAL_ADDR(parser->meta, a);
 
         if(accept(parser, '[')) {
+            EMIT_PTR(parser, I_PUSHV, var->index);
             if(!parse_expr(parser)) return 0;
             if(!expect(parser, ']')) return 0;
             if(!expect(parser, '=')) return 0;
             if(!parse_expr(parser)) return 0;
-            EMIT_PTR(parser, I_ASET, var->index);
+            EMIT(parser, I_ASET);
         } else {
 
             if(!accept(parser, '=')) {
@@ -892,14 +891,13 @@ noargs:
         var = REAL_ADDR(parser->meta, a);
 
         if(!expect(parser, '[')) return 0;
-
         if(!expect(parser, TT_INT)) return 0;
-
         value = atoi(parser->lexeme);
-        EMIT_OPR(parser, I_PUSHN, value);
         if(!expect(parser, ']')) return 0;
 
-        EMIT_PTR(parser, I_DIM, var->index);
+        EMIT_OPR(parser, I_DIM, value);
+
+        EMIT_PTR(parser, I_POPV, var->index);
 
     } else
         return w_error("%u: statement expected", parser->line);
@@ -1248,24 +1246,9 @@ static void dump_bytecode(const W_bytecode *bc) {
             case I_CMPEQ : w_printf("%-8s\n", "CMPEQ"); break;
             case I_CMPLT : w_printf("%-8s\n", "CMPLT"); break;
             case I_CMPLE : w_printf("%-8s\n", "CMPLE"); break;
-
-            case I_DIM : case I_ASET : case I_AGET: {
-                char *name = "DIM";
-                if(opcode == I_ASET) name = "ASET";
-                else if(opcode == I_AGET) name = "AGET";
-                w_printf("%-8s %-4d ; ", name, operand);
-                a = metahdr->vars;
-                while(a) {
-                    W_variable_meta *var = REAL_ADDR(meta, a);
-                    if(var->index == operand) {
-                        char *vname = REAL_ADDR(meta, var->name + sizeof(struct W_string_head));
-                        out_string(vname);
-                        break;
-                    }
-                    a = var->next;
-                }
-                w_print_fun("\n");
-            } break;
+            case I_DIM  : w_printf("%-8s %-4d\n", "DIM", (w_int)operand); break;
+            case I_ASET : w_printf("%-8s\n", "ASET"); break;
+            case I_AGET : w_printf("%-8s\n", "AGET"); break;
         }
     }
 }
@@ -1832,6 +1815,9 @@ static int run(W_runtime *rt, w_ptr pc) {
 
     w_uint ctr = 0;
 
+    HeapArray *array;
+    w_int index;
+
 #if W_REENTRANT
     char cvt1[W_STR_SIZE+1], cvt2[W_STR_SIZE+1];
 #else
@@ -1946,6 +1932,9 @@ static int run(W_runtime *rt, w_ptr pc) {
             case I_OR :
             {
                 w_int a, b, c;
+                assert(rt->sp >= 2);
+                if(stack[rt->sp - 1].type == WV_ARR || stack[rt->sp - 2].type == WV_ARR)
+                    return w_error("%u: arithmetic on array", find_line(rt, pc));
 
                 b = w_as_number(rt, &stack[--rt->sp]);
                 a = w_as_number(rt, &stack[--rt->sp]);
@@ -1974,15 +1963,21 @@ static int run(W_runtime *rt, w_ptr pc) {
             case I_NOT :
             {
                 w_int a;
-                a = !w_as_number(rt, &stack[--rt->sp]);
-                stack[rt->sp].type = WV_NUM;
-                stack[rt->sp].v.n = a;
-                rt->sp++;
+                assert(rt->sp >= 1);
+                var = &stack[rt->sp - 1];
+                if(var->type == WV_ARR)
+                    return w_error("%u: 'not' on array", find_line(rt, pc));
+                a = !w_as_number(rt, var);
+                var->type = WV_NUM;
+                var->v.n = a;
             } break;
             case I_CAT :
             {
                 const char *a, *b;
                 size_t alen, blen, len;
+                assert(rt->sp >= 2);
+                if(stack[rt->sp - 1].type == WV_ARR || stack[rt->sp - 2].type == WV_ARR)
+                    return w_error("%u: concat on array", find_line(rt, pc));
 
                 b = w_as_string_cvrt(rt, &stack[rt->sp-1], cvt1, sizeof cvt1);
                 a = w_as_string_cvrt(rt, &stack[rt->sp-2], cvt2, sizeof cvt2);
@@ -2015,6 +2010,9 @@ static int run(W_runtime *rt, w_ptr pc) {
             {
                 w_int c;
                 assert(rt->sp >= 2);
+                if(stack[rt->sp - 1].type == WV_ARR || stack[rt->sp - 2].type == WV_ARR)
+                    return w_error("%u: comparison on array", find_line(rt, pc));
+
                 if(stack[rt->sp - 2].type == WV_NUM) {
                     w_int b = w_as_number(rt, &stack[--rt->sp]);
                     w_int a = w_as_number(rt, &stack[--rt->sp]);
@@ -2040,53 +2038,49 @@ static int run(W_runtime *rt, w_ptr pc) {
             } break;
 
             case I_DIM : {
-                HeapArray *array;
-                w_int dim, j;
-                assert(rt->sp >= 1);
-                dim = w_as_number(rt, &stack[--rt->sp]);
-                var = &rt->variables[operand];
+                var = &stack[rt->sp++];
                 var->type = WV_ARR;
-                var->v.ap = rt_alloc(rt, HO_ARRAY, sizeof(HeapArray) + dim * sizeof(W_value));
+                var->v.ap = rt_alloc(rt, HO_ARRAY, sizeof(HeapArray) + operand * sizeof(W_value));
                 if(!var->v.ap)
                     return 0;
                 array = REAL_ADDR(rt->ram, var->v.ap);
-                array->dim = dim;
-                for(j = 0; j < dim; j++) {
-                    array->values[j].type = WV_NUM;
-                    array->values[j].v.n = 0;
+                array->dim = operand;
+                for(index = 0; index < operand; index++) {
+                    var = &array->values[index];
+                    var->type = WV_NUM;
+                    var->v.n = 0;
                 }
             } break;
             case I_ASET : {
-                HeapArray *array;
-                int index;
                 W_value *val;
-                var = &rt->variables[operand];
+                assert(rt->sp >= 3);
+                var = &stack[rt->sp-3];
                 if(var->type != WV_ARR)
-                    return w_error("%u: not an array on lhs", find_line(rt, pc));
+                    return w_error("%u: not an array in assignment", find_line(rt, pc));
                 array = REAL_ADDR(rt->ram, var->v.ap);
-                val = &stack[--rt->sp];
-                index = w_as_number(rt, &stack[--rt->sp]);
+                index = w_as_number(rt, &stack[rt->sp-2]);
                 if(index <= 0 || index > array->dim)
                     return w_error("%u: array index out of bounds", find_line(rt, pc));
                 var = &array->values[index - 1];
+                val = &stack[rt->sp-1];
                 var->type = val->type;
                 var->v = val->v;
+                rt->sp -= 3;
             } break;
             case I_AGET : {
-                HeapArray *array;
-                int index;
-                var = &rt->variables[operand];
+                assert(rt->sp >= 2);
+                var = &stack[rt->sp-2];
                 if(var->type != WV_ARR)
-                    return w_error("%u: not an array on rhs", find_line(rt, pc));
+                    return w_error("%u: not an array in expression", find_line(rt, pc));
                 array = REAL_ADDR(rt->ram, var->v.ap);
-                index = w_as_number(rt, &stack[--rt->sp]);
+                index = w_as_number(rt, &stack[rt->sp-1]);
                 if(index <= 0 || index > array->dim)
                     return w_error("%u: array index out of bounds", find_line(rt, pc));
                 var = &array->values[index - 1];
+                rt->sp -= 2;
                 stack[rt->sp].type = var->type;
                 stack[rt->sp].v = var->v;
                 rt->sp++;
-
             } break;
 
             default:
