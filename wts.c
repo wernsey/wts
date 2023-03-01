@@ -1537,6 +1537,9 @@ typedef struct HeapObj {
     w_ptr mark;
 } HeapObj;
 
+/* I observe that the arrays when compiled on modern systems (clang and gcc)
+occupy about twice as much memory as when compiled with retro compilers.
+It's not the end of the world, but I'd like to know why. */
 typedef struct HeapArray {
     HeapObj obj;
     w_uint  dim;
@@ -1546,6 +1549,7 @@ typedef struct HeapArray {
 #if DEBUG_GC
 static void gc_debug_memory(W_runtime *rt) {
     w_ptr addr = rt->heap;
+    printf("HEAP ------------------\n");
     while(addr < rt->bump) {
         HeapObj *obj = REAL_ADDR(rt->ram, addr);
         if(obj->type == HO_STRING) {
@@ -1559,6 +1563,8 @@ static void gc_debug_memory(W_runtime *rt) {
                 W_value *val = &arr->values[i];
                 if(val->type == WV_DSTR) {
                     printf("    * [%d] => [%04X]\n", i, val->v.sp);
+                } else if(val->type == WV_ARR) {
+                    printf("    * [%d] => [%04X]\n", i, val->v.ap);
                 }
             }
         } else {
@@ -1568,6 +1574,8 @@ static void gc_debug_memory(W_runtime *rt) {
 
         addr += obj->size;
     }
+    printf("-----------------------\n");
+
 }
 #else
 #  define gc_debug_memory(x)
@@ -1579,14 +1587,47 @@ Mark-compact garbage collector.
 References:
 https://en.wikipedia.org/wiki/Mark-compact_algorithm#LISP2_algorithm
 https://github.com/munificent/lisp2-gc
-
-This interpreter only had strings on the heap initially, so I could
-simplify it, but now that I added arrays
 */
+static void mark_value(W_runtime *rt, W_value *val) {
+    int i;
+    if(val->type == WV_DSTR) {
+        HeapObj *obj = REAL_ADDR(rt->ram, val->v.sp);
+        if(obj->mark) return;
+        assert(obj->type == HO_STRING);
+        obj->mark = 0xFFFF;
+#if DEBUG_GC
+        w_printf("Marked %04X (String)\n", val->v.sp);
+#endif
+    } else if(val->type == WV_ARR) {
+        HeapArray *arr = REAL_ADDR(rt->ram, val->v.ap);
+        if(arr->obj.mark) return;
+        assert(arr->obj.type == HO_ARRAY);
+        arr->obj.mark = 0xFFFF;
+#if DEBUG_GC
+        w_printf("Marked %04X (Array)\n", val->v.ap);
+#endif
+        for(i = 0; i < arr->dim; i++) {
+#if DEBUG_GC
+            w_printf(" * Visiting array element [%d]:\n", i);
+#endif
+            mark_value(rt, &arr->values[i]);
+        }
+    }
+}
+
+static void update_pointer(W_runtime *rt, W_value *val) {
+    if(val->type == WV_DSTR || val->type == WV_ARR) {
+        HeapObj *obj = REAL_ADDR(rt->ram, val->v.sp);
+#if DEBUG_GC
+        w_printf("Updating %04X => %04X\n", val->v.sp, obj->mark);
+#endif
+        val->v.sp = obj->mark;
+    }
+}
+
 static unsigned int garbage_collect(W_runtime *rt) {
-    w_ptr addr, bump, i, j, count, initial;
+    w_ptr addr, bump, i, count, initial;
     HeapObj *obj, *dest;
-    HeapArray *arr;
 
     /* I rely on rt->heap to be non-zero so that
     0 values can be used for unreachable objects */
@@ -1602,32 +1643,10 @@ static unsigned int garbage_collect(W_runtime *rt) {
     w_printf("Step 0...\n");
 #endif
     for(i = 0; i < count; i++) {
-        if(rt->variables[i].type == WV_DSTR) {
-            obj = REAL_ADDR(rt->ram, rt->variables[i].v.sp);
-            assert(obj->type == HO_STRING);
-            obj->mark = 0xFFFF;
 #if DEBUG_GC
-            w_printf("Marked [%d]: %04X => %04X\n", i, rt->variables[i].v.sp, obj->mark);
+        w_printf("Variable %d:\n", i);
 #endif
-        } else if(rt->variables[i].type == WV_ARR) {
-            obj = REAL_ADDR(rt->ram, rt->variables[i].v.ap);
-            assert(obj->type == HO_ARRAY);
-            obj->mark = 0xFFFF;
-#if DEBUG_GC
-            w_printf("Marked [%d]: %04X => %04X (Array)\n", i, rt->variables[i].v.ap, obj->mark);
-#endif
-            arr = (HeapArray*)obj;
-            for(j = 0; j < arr->dim; j++) {
-                W_value *val = &arr->values[j];
-                if(val->type == WV_DSTR) {
-                    HeapObj *sobj = REAL_ADDR(rt->ram, val->v.ap);
-                    sobj->mark = 0xFFFF;
-#if DEBUG_GC
-                    w_printf("Marked [%d:%d]: %04X => %04X (Array element)\n", i, j, val->v.ap, sobj->mark);
-#endif
-                }
-            }
-        }
+        mark_value(rt, &rt->variables[i]);
     }
     gc_debug_memory(rt);
 
@@ -1652,35 +1671,36 @@ static unsigned int garbage_collect(W_runtime *rt) {
 
     /* Step 2: Update the pointers */
 #if DEBUG_GC
-    w_printf("Step 2...\n");
+    w_printf("Step 2a...\n");
 #endif
     for(i = 0; i < count; i++) {
-        if(rt->variables[i].type == WV_DSTR) {
-            obj = REAL_ADDR(rt->ram, rt->variables[i].v.sp);
-            assert(obj->mark);
 #if DEBUG_GC
-            w_printf("Updating [%d]: %04X => %04X\n", i, rt->variables[i].v.sp, obj->mark);
+        w_printf("Variable %d:\n", i);
 #endif
-            rt->variables[i].v.sp = obj->mark;
-        } else if(rt->variables[i].type == WV_ARR) {
-            obj = REAL_ADDR(rt->ram, rt->variables[i].v.ap);
-            assert(obj->mark);
-            rt->variables[i].v.sp = obj->mark;
+        update_pointer(rt, &rt->variables[i]);
+    }
 #if DEBUG_GC
-            w_printf("Updating [%d]: %04X => %04X (Array)\n", i, rt->variables[i].v.sp, obj->mark);
+    w_printf("Step 2b...\n");
 #endif
-            arr = (HeapArray*)obj;
-            for(j = 0; j < arr->dim; j++) {
-                W_value *val = &arr->values[j];
-                if(val->type == WV_DSTR) {
-                    HeapObj *tobj = REAL_ADDR(rt->ram, val->v.ap);
-                    val->v.ap = tobj->mark;
+    addr = rt->heap;
+    while(addr < rt->bump) {
+        obj = REAL_ADDR(rt->ram, addr);
+        if(obj->mark) {
 #if DEBUG_GC
-                    w_printf("Updating [%d:%d]: %04X => %04X (Array element)\n", i, j, val->v.ap, tobj->mark);
+            w_printf("@ %04X:\n", addr);
 #endif
+            if(obj->type == HO_ARRAY) {
+                HeapArray *arr = (HeapArray *)obj;
+                int i;
+                for(i = 0; i < arr->dim; i++) {
+#if DEBUG_GC
+                    w_printf(" * Visiting array element [%d]:\n", i);
+#endif
+                    update_pointer(rt, &arr->values[i]);
                 }
             }
         }
+        addr += obj->size;
     }
 
     /* Step 3: Move the objects */
