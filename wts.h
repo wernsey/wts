@@ -51,6 +51,8 @@ extern "C" {
  *      is managed by the garbage collector. `WV_CSTR` is for constant strings in the
  *      bytecode that are not garbage collected.
  *
+ *      `WV_ARR` is used for array values.
+ *
  *      `WV_PTR` is a pointer type that is only used internally (It is actually a 16-bit
  *      index into either the interpreter's RAM or ROM, depending on context).
  */
@@ -59,7 +61,7 @@ typedef signed short   w_int;
 typedef unsigned short w_uint;
 typedef unsigned short w_ptr;
 
-typedef enum {WV_NUM, WV_DSTR, WV_CSTR, WV_PTR} W_type;
+typedef enum {WV_NUM, WV_DSTR, WV_CSTR, WV_ARR, WV_PTR} W_type;
 
 /**
  * ## Structures
@@ -81,9 +83,10 @@ typedef struct W_bytecode {
 typedef struct W_value {
     W_type type;
     union {
-        w_int n;
+        w_int   n;
         w_ptr   p;
         w_ptr   sp;
+        w_ptr   ap;
     } v;
 } W_value;
 
@@ -366,13 +369,17 @@ w_int w_as_number(W_runtime *rt, W_value *val);
  *
  * * `int w_is_string(W_value *val)`
  * * `int w_is_number(W_value *val)`
+ * * `int w_is_array(W_value *val)`
  *
- * `w_is_number` returns 1 if a value `val` is a string (`WV_DSTR` or `WV_CSTR`),
- * `w_is_number` Returns 1 if a value `val` is a number (`WV_NUM`).
- * Both return 0 if the value is not the specific type.
+ * `w_is_number` returns 1 if the value `val` is a string (`WV_DSTR` or `WV_CSTR`),
+ * `w_is_number` returns 1 if `val` is a number (`WV_NUM`) and `w_is_array` returns
+ * 1 if `val` is an array (`WV_ARR`).
+ *
+ * All of them return 0 if the value is not the specific type.
  */
 int w_is_string(W_value *val);
 int w_is_number(W_value *val);
+int w_is_array(W_value *val);
 
 /**
  * ### Setting the return value
