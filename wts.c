@@ -627,159 +627,69 @@ static int expect(Parser *parser, unsigned char s) {
     return 0;
 }
 
+static int parse_line(Parser *parser);
+static int parse_stmt(Parser *parser, w_ptr name);
 static int parse_expr(Parser *parser);
+static int parse_or(Parser *parser);
+static int parse_and(Parser *parser);
+static int parse_not(Parser *parser);
+static int parse_cond(Parser *parser);
+static int parse_cat(Parser *parser);
+static int parse_term(Parser *parser);
+static int parse_factor(Parser *parser);
+static int parse_unary(Parser *parser);
+static int parse_atom(Parser *parser);
 
-static int parse_atom(Parser *parser) {
-    w_ptr a;
-    if(accept(parser, TT_INT)) {
-        w_int value = atoi(parser->lexeme);
-        EMIT_OPR(parser, I_PUSHN, value);
-    } else if(accept(parser, TT_STR)) {
-        a = intern_string(parser, parser->lexeme, parser->lpos);
-        if(a == EMIT_ERROR) return 0;
-        EMIT_PTR(parser, I_PUSHS, a);
-    } else if(accept(parser, '@')) {
-        if(!accept(parser, TT_ID))
-            return w_error("%u: Identifier expected after @", parser->line);
-        a = intern_string(parser, parser->lexeme, parser->lpos);
-        if(a == EMIT_ERROR) return 0;
-        EMIT_PTR(parser, I_PUSHS, a);
+/**
+ * # Syntax
+ *
+ * ```
+ * program = {line} EOF
+ *
+ * line = "\n"           (* empty lines *)
+ *      | ID ":" line    (* label *)
+ *      | stmt
+ */
+
+static int parse_line(Parser *parser) {
+    w_ptr name;
+
+    /* Gobble blank lines */
+stmt_start:
+    while(accept(parser, TT_NEWLINE));
+
+    if(peek(parser, TT_EOF)) {
+        return 1;
     } else if(accept(parser, TT_ID)) {
-        W_variable_meta *var;
-        a = get_variable(parser, parser->lexeme);
-        if(!a) return 0;
-        var = REAL_ADDR(parser->meta, a);
-        EMIT_PTR(parser, I_PUSHV, var->index);
-        if(accept(parser, '[')) {
-            if(!parse_expr(parser)) return 0;
-            if(!expect(parser, ']')) return 0;
-            EMIT(parser, I_AGET);
-        } else if(accept(parser, '(')) {
-            char *name = REAL_ADDR(parser->meta, var->name + sizeof(struct W_string_head));
-            return w_error("%u: call to undefined function `%s`", parser->line, name);
+        name = intern_string(parser, parser->lexeme, parser->lpos);
+        if(name == EMIT_ERROR) return 0;
+        if(accept(parser, ':')) {
+            set_label(parser, name, parser->ncode);
+            goto stmt_start;
+        } else {
+            if(!parse_stmt(parser, name)) return 0;
         }
-    } else if(accept(parser, '(')) {
-        if(!parse_expr(parser)) return 0;
-        return expect(parser, ')');
-    } else if(accept(parser, TT_FUNCTION)) {
-        w_uint nargs = 0, fi = parser->last_fun;
-        if(!expect(parser, '(')) return 0;
-        if(!accept(parser, ')')) {
-            while(1) {
-                if(!parse_expr(parser)) return 0;
-                nargs++;
-                if(nargs > 32) return w_error("%u: too many arguments", parser->line);
-                if(!accept(parser, ',')) break;
-            }
-            if(!expect(parser, ')')) return 0;
-        }
-        assert(nargs < 256);
-        EMIT_OPR(parser, I_PUSHN, nargs);
-        EMIT_PTR(parser, I_CALL, fi);
-        EMIT_OPR(parser, I_PUSHV, 0);
-    } else
-        return w_error("%u: expression expected", parser->line);
+    } else {
+        if(!parse_stmt(parser, 0)) return 0;
+    }
+
+    if(!peek(parser, TT_EOF) && !expect(parser, TT_NEWLINE)) return 0;
+
     return 1;
 }
 
-static int parse_unary(Parser *parser) {
-    if(accept(parser, '-')) {
-        EMIT_OPR(parser, I_PUSHN, 0);
-        if(!parse_atom(parser)) return 0;
-        EMIT(parser, I_SUB);
-        return 1;
-    } else if(accept(parser, '+')) { /* do nothing */ }
-    return parse_atom(parser);
-}
-
-static int parse_factor(Parser *parser) {
-    if(!parse_unary(parser)) return 0;
-    while(accept(parser, '*') || accept(parser, '/') || accept(parser, TT_MOD)) {
-        int op = parser->last_token;
-        if(!parse_unary(parser)) return 0;
-        if(op == '*') EMIT(parser, I_MUL);
-        if(op == '/') EMIT(parser, I_DIV);
-        if(op == TT_MOD) EMIT(parser, I_MOD);
-    }
-    return 1;
-}
-
-static int parse_term(Parser *parser) {
-    if(!parse_factor(parser)) return 0;
-    while(accept(parser, '+') || accept(parser, '-')) {
-        int op = parser->last_token;
-        if(!parse_factor(parser)) return 0;
-        if(op == '+') EMIT(parser, I_ADD);
-        if(op == '-') EMIT(parser, I_SUB);
-    }
-    return 1;
-}
-
-static int parse_cat(Parser *parser) {
-    if(!parse_term(parser)) return 0;
-    while(accept(parser, '&')) {
-        if(!parse_term(parser)) return 0;
-        EMIT(parser, I_CAT);
-    }
-    return 1;
-}
-
-static int parse_cond(Parser *parser) {
-    if(!parse_cat(parser)) return 0;
-    while(accept(parser, '=') || accept(parser, '<') || accept(parser, '>') ||
-        accept(parser, TT_NEQ) || accept(parser, TT_LE) || accept(parser, TT_GE)) {
-        int op = parser->last_token;
-        if(!parse_cat(parser)) return 0;
-        if(op == '=')
-            EMIT(parser, I_CMPEQ);
-        else if(op == '<')
-            EMIT(parser, I_CMPLT);
-        else if(op == TT_LE)
-            EMIT(parser, I_CMPLE);
-        else {
-            if(op == TT_NEQ)
-                EMIT(parser, I_CMPEQ);
-            else if(op == '>')
-                EMIT(parser, I_CMPLE);
-            else if(op == TT_GE)
-                EMIT(parser, I_CMPLT);
-            EMIT(parser, I_NOT);
-        }
-    }
-    return 1;
-}
-
-static int parse_not(Parser *parser) {
-    if(accept(parser, TT_NOT)) {
-        if(!parse_cond(parser)) return 0;
-        EMIT(parser, I_NOT);
-        return 1;
-    }
-    return parse_cond(parser);
-}
-
-static int parse_and(Parser *parser) {
-    if(!parse_not(parser)) return 0;
-    while(accept(parser, TT_AND)) {
-        if(!parse_not(parser)) return 0;
-        EMIT(parser, I_AND);
-    }
-    return 1;
-}
-
-static int parse_or(Parser *parser) {
-    if(!parse_and(parser)) return 0;
-    while(accept(parser, TT_OR)) {
-        if(!parse_and(parser)) return 0;
-        EMIT(parser, I_OR);
-    }
-    return 1;
-}
-
-static int parse_expr(Parser *parser) {
-    return parse_or(parser);
-}
-
+/**
+ * stmt = ID [ "[" expr "]" ] "=" expr
+ *      | FUNCTION [ ["("] args [")"] ]
+ *      | "goto" ID
+ *      | "gosub" ID
+ *      | "return"
+ *      | "end"
+ *      | "if" expr "then" stmt [ "else" stmt ]
+ *      | "dim" ID "[" INT "]"
+ *
+ * args =  expr { "," expr }
+ */
 static int parse_stmt(Parser *parser, w_ptr name) {
     w_ptr a, a2;
     W_variable_meta *var;
@@ -904,32 +814,196 @@ noargs:
     return 1;
 }
 
-static int parse_line(Parser *parser) {
-    w_ptr name;
+/**
+ * expr = or_expr
+ */
+static int parse_expr(Parser *parser) {
+    return parse_or(parser);
+}
 
-    /* Gobble blank lines */
-stmt_start:
-    while(accept(parser, TT_NEWLINE));
-
-    if(peek(parser, TT_EOF)) {
-        return 1;
-    } else if(accept(parser, TT_ID)) {
-        name = intern_string(parser, parser->lexeme, parser->lpos);
-        if(name == EMIT_ERROR) return 0;
-        if(accept(parser, ':')) {
-            set_label(parser, name, parser->ncode);
-            goto stmt_start;
-        } else {
-            if(!parse_stmt(parser, name)) return 0;
-        }
-    } else {
-        if(!parse_stmt(parser, 0)) return 0;
+/**
+ * or_expr = and_expr { "or" and_expr }
+ */
+static int parse_or(Parser *parser) {
+    if(!parse_and(parser)) return 0;
+    while(accept(parser, TT_OR)) {
+        if(!parse_and(parser)) return 0;
+        EMIT(parser, I_OR);
     }
-
-    if(!peek(parser, TT_EOF) && !expect(parser, TT_NEWLINE)) return 0;
-
     return 1;
 }
+
+/**
+ * and_expr = not_expr { "and" not_expr }
+ */
+static int parse_and(Parser *parser) {
+    if(!parse_not(parser)) return 0;
+    while(accept(parser, TT_AND)) {
+        if(!parse_not(parser)) return 0;
+        EMIT(parser, I_AND);
+    }
+    return 1;
+}
+
+/**
+ * not_expr = "not" conditional
+ *          | conditional
+ */
+static int parse_not(Parser *parser) {
+    if(accept(parser, TT_NOT)) {
+        if(!parse_cond(parser)) return 0;
+        EMIT(parser, I_NOT);
+        return 1;
+    }
+    return parse_cond(parser);
+}
+
+/**
+ * conditional = cat { ( "=" | "<" | ">" | "<>" | "<=" | ">=" ) cat }
+ */
+static int parse_cond(Parser *parser) {
+    if(!parse_cat(parser)) return 0;
+    while(accept(parser, '=') || accept(parser, '<') || accept(parser, '>') ||
+        accept(parser, TT_NEQ) || accept(parser, TT_LE) || accept(parser, TT_GE)) {
+        int op = parser->last_token;
+        if(!parse_cat(parser)) return 0;
+        if(op == '=')
+            EMIT(parser, I_CMPEQ);
+        else if(op == '<')
+            EMIT(parser, I_CMPLT);
+        else if(op == TT_LE)
+            EMIT(parser, I_CMPLE);
+        else {
+            if(op == TT_NEQ)
+                EMIT(parser, I_CMPEQ);
+            else if(op == '>')
+                EMIT(parser, I_CMPLE);
+            else if(op == TT_GE)
+                EMIT(parser, I_CMPLT);
+            EMIT(parser, I_NOT);
+        }
+    }
+    return 1;
+}
+
+/**
+ * cat = term { "&" term }
+ */
+static int parse_cat(Parser *parser) {
+    if(!parse_term(parser)) return 0;
+    while(accept(parser, '&')) {
+        if(!parse_term(parser)) return 0;
+        EMIT(parser, I_CAT);
+    }
+    return 1;
+}
+
+/**
+ * term = factor { ("+"|"-") factor }
+ */
+static int parse_term(Parser *parser) {
+    if(!parse_factor(parser)) return 0;
+    while(accept(parser, '+') || accept(parser, '-')) {
+        int op = parser->last_token;
+        if(!parse_factor(parser)) return 0;
+        if(op == '+') EMIT(parser, I_ADD);
+        if(op == '-') EMIT(parser, I_SUB);
+    }
+    return 1;
+}
+
+/**
+ * factor = unary {("*" | "/" | "mod") unary}
+ */
+static int parse_factor(Parser *parser) {
+    if(!parse_unary(parser)) return 0;
+    while(accept(parser, '*') || accept(parser, '/') || accept(parser, TT_MOD)) {
+        int op = parser->last_token;
+        if(!parse_unary(parser)) return 0;
+        if(op == '*') EMIT(parser, I_MUL);
+        if(op == '/') EMIT(parser, I_DIV);
+        if(op == TT_MOD) EMIT(parser, I_MOD);
+    }
+    return 1;
+}
+
+/**
+ * unary = ["-"|"+"] atom
+ */
+static int parse_unary(Parser *parser) {
+    if(accept(parser, '-')) {
+        EMIT_OPR(parser, I_PUSHN, 0);
+        if(!parse_atom(parser)) return 0;
+        EMIT(parser, I_SUB);
+        return 1;
+    } else if(accept(parser, '+')) { /* do nothing */ }
+    return parse_atom(parser);
+}
+
+/**
+ * atom = INT
+ *      | STRING
+ *      | ID [ "[" expr "]" ]
+ *      | "@" ID
+ *      | "(" expr ")"
+ *      | FUNCTION "(" [args] ")"
+ */
+static int parse_atom(Parser *parser) {
+    w_ptr a;
+    if(accept(parser, TT_INT)) {
+        w_int value = atoi(parser->lexeme);
+        EMIT_OPR(parser, I_PUSHN, value);
+    } else if(accept(parser, TT_STR)) {
+        a = intern_string(parser, parser->lexeme, parser->lpos);
+        if(a == EMIT_ERROR) return 0;
+        EMIT_PTR(parser, I_PUSHS, a);
+    } else if(accept(parser, TT_ID)) {
+        W_variable_meta *var;
+        a = get_variable(parser, parser->lexeme);
+        if(!a) return 0;
+        var = REAL_ADDR(parser->meta, a);
+        EMIT_PTR(parser, I_PUSHV, var->index);
+        if(accept(parser, '[')) {
+            if(!parse_expr(parser)) return 0;
+            if(!expect(parser, ']')) return 0;
+            EMIT(parser, I_AGET);
+        } else if(accept(parser, '(')) {
+            char *name = REAL_ADDR(parser->meta, var->name + sizeof(struct W_string_head));
+            return w_error("%u: call to undefined function `%s`", parser->line, name);
+        }
+    } else if(accept(parser, '@')) {
+        if(!accept(parser, TT_ID))
+            return w_error("%u: Identifier expected after @", parser->line);
+        a = intern_string(parser, parser->lexeme, parser->lpos);
+        if(a == EMIT_ERROR) return 0;
+        EMIT_PTR(parser, I_PUSHS, a);
+    } else if(accept(parser, '(')) {
+        if(!parse_expr(parser)) return 0;
+        return expect(parser, ')');
+    } else if(accept(parser, TT_FUNCTION)) {
+        w_uint nargs = 0, fi = parser->last_fun;
+        if(!expect(parser, '(')) return 0;
+        if(!accept(parser, ')')) {
+            while(1) {
+                if(!parse_expr(parser)) return 0;
+                nargs++;
+                if(nargs > 32) return w_error("%u: too many arguments", parser->line);
+                if(!accept(parser, ',')) break;
+            }
+            if(!expect(parser, ')')) return 0;
+        }
+        assert(nargs < 256);
+        EMIT_OPR(parser, I_PUSHN, nargs);
+        EMIT_PTR(parser, I_CALL, fi);
+        EMIT_OPR(parser, I_PUSHV, 0);
+    } else
+        return w_error("%u: expression expected", parser->line);
+    return 1;
+}
+
+/**
+ * ```
+ */
 
 static w_ptr bc_c_alloc(W_bytecode *bc, w_ptr size) {
     w_ptr ptr = bc->romsize;
