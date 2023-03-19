@@ -25,7 +25,7 @@ treating it as 0, so maybe fix that next.
 /* I'll keep the code that helps me debug the GC
 around for a while longer, given its complexity */
 #ifndef DEBUG_GC
-#  define DEBUG_GC 0
+#  define DEBUG_GC 1
 #endif
 
 /* Version number written to the bytecode file */
@@ -1602,7 +1602,7 @@ error:
 
 #define MAX_STACK   16
 
-typedef enum {HO_STRING, HO_ARRAY} HOType;
+typedef enum {HO_STRING, HO_ARRAY, HO_DICT, HO_CONS} HOType;
 
 typedef struct HeapObj {
     /* Maybe we can combine the type and the size to save some space? */
@@ -1620,6 +1620,22 @@ typedef struct HeapArray {
     W_value values[];
 } HeapArray;
 
+typedef struct HeapCons {
+    HeapObj obj;
+    W_value car;
+    W_value cdr;
+} HeapCons;
+
+typedef struct HeapDict {
+    HeapObj obj;
+    w_uint  fill; /* Number of elements in the table */
+    W_value buckets; /* An array */
+} HeapDict;
+
+static int isdptr(W_value *val) {
+    return val->type == WV_DSTR || val->type == WV_ARR || val->type == WV_CONS || val->type == WV_DICT;
+}
+
 #if DEBUG_GC
 static void gc_debug_memory(W_runtime *rt) {
     w_ptr addr = rt->heap;
@@ -1635,12 +1651,25 @@ static void gc_debug_memory(W_runtime *rt) {
             printf("@ %04X:%d [%04X]: Array[%d]\n", addr, obj->size, obj->mark, arr->dim);
             for(i = 0; i < arr->dim; i++) {
                 W_value *val = &arr->values[i];
-                if(val->type == WV_DSTR) {
-                    printf("    * [%d] => [%04X]\n", i, val->v.sp);
-                } else if(val->type == WV_ARR) {
+                if(isdptr(val)) {
                     printf("    * [%d] => [%04X]\n", i, val->v.ap);
                 }
             }
+        } else if(obj->type == HO_CONS) {
+            HeapCons *cons = (HeapCons*)obj;
+            W_value *car, *cdr;
+            printf("@ %04X:%d [%04X]: Cons\n", addr, obj->size, obj->mark);
+            car = &cons->car;
+            if(isdptr(car)) {
+                printf("    * car => [%04X]\n", car->v.ap);
+            }
+            cdr = &cons->cdr;
+            if(isdptr(cdr)) {
+                printf("    * cdr => [%04X]\n", cdr->v.ap);
+            }
+        } else if(obj->type == HO_DICT) {
+            HeapDict *dic = (HeapDict*)obj;
+            printf("@ %04X:%d [%04X]: Dict [%04X]\n", addr, obj->size, obj->mark, dic->buckets.v.ap);
         } else {
             /* should never happen... */
             w_printf("error: Unexpected heap object\n");
@@ -1649,7 +1678,6 @@ static void gc_debug_memory(W_runtime *rt) {
         addr += obj->size;
     }
     printf("-----------------------\n");
-
 }
 #else
 #  define gc_debug_memory(x)
@@ -1686,11 +1714,29 @@ static void mark_value(W_runtime *rt, W_value *val) {
 #endif
             mark_value(rt, &arr->values[i]);
         }
+    } else if(val->type == WV_CONS) {
+        HeapCons *cons = REAL_ADDR(rt->ram, val->v.ap);
+        assert(cons->obj.type == HO_CONS);
+        cons->obj.mark = 0xFFFF;
+#if DEBUG_GC
+        w_printf("Marked %04X (Cons)\n", val->v.ap);
+#endif
+        mark_value(rt, &cons->car);
+        mark_value(rt, &cons->cdr);
+    } else if(val->type == WV_DICT) {
+        HeapDict *dic = REAL_ADDR(rt->ram, val->v.ap);
+        if(dic->obj.mark) return;
+        assert(dic->obj.type == HO_DICT);
+        dic->obj.mark = 0xFFFF;
+#if DEBUG_GC
+        w_printf("Marked %04X (Dict)\n", val->v.ap);
+#endif
+        mark_value(rt, &dic->buckets);
     }
 }
 
 static void update_pointer(W_runtime *rt, W_value *val) {
-    if(val->type == WV_DSTR || val->type == WV_ARR) {
+    if(isdptr(val)) {
         HeapObj *obj = REAL_ADDR(rt->ram, val->v.sp);
 #if DEBUG_GC
         w_printf("Updating %04X => %04X\n", val->v.sp, obj->mark);
@@ -1772,6 +1818,13 @@ static unsigned int garbage_collect(W_runtime *rt) {
 #endif
                     update_pointer(rt, &arr->values[i]);
                 }
+            } else if(obj->type == HO_DICT) {
+                HeapDict *dic = (HeapDict *)obj;
+                update_pointer(rt, &dic->buckets);
+            } else if(obj->type == HO_CONS) {
+                HeapCons *cons = (HeapCons *)obj;
+                update_pointer(rt, &cons->car);
+                update_pointer(rt, &cons->cdr);
             }
         }
         addr += obj->size;
@@ -1836,6 +1889,165 @@ static w_ptr rt_alloc(W_runtime *rt, HOType type, w_uint size) {
     obj->size = tsize;
     obj->mark = 0;
     return addr;
+}
+
+static w_ptr dim(W_runtime *rt, w_uint capacity) {
+    HeapArray *array;
+    int index;
+    w_ptr ap = rt_alloc(rt, HO_ARRAY, sizeof(HeapArray) + capacity * sizeof(W_value));
+    if(!ap)
+        return 0;
+    array = REAL_ADDR(rt->ram, ap);
+    array->dim = capacity;
+    for(index = 0; index < capacity; index++) {
+        W_value *var = &array->values[index];
+        var->type = WV_NUM;
+        var->v.n = 0;
+    }
+    return ap;
+}
+
+static w_ptr dict(W_runtime *rt, w_uint icapacity) {
+    HeapDict *dic;
+    w_ptr ap, aap;
+    W_value *var;
+    if(icapacity < 8)
+        icapacity = 8;
+    ap = rt_alloc(rt, HO_DICT, sizeof(HeapDict));
+    if(!ap)
+        return 0;
+
+    dic = REAL_ADDR(rt->ram, ap);
+    dic->buckets.type = WV_NUM;
+    dic->buckets.v.n = 0;
+
+    /* Store the empty dict on the stack, in case a GC
+    happens in the `dim()` call */
+    if(rt->sp == MAX_STACK)
+        return w_error("stack overflow @%d", __LINE__);
+    var = &rt->stack[rt->sp++];
+    var->type = WV_DICT;
+    var->v.ap = ap;
+
+    aap = dim(rt, icapacity);
+    if(!aap)
+        return 0;
+
+    /* In case a GC happened, get the dict from the stack */
+    ap = var->v.ap;
+    rt->sp--;
+    dic = REAL_ADDR(rt->ram, ap);
+
+    dic->buckets.type = WV_ARR;
+    dic->buckets.v.ap = aap;
+
+    return ap;
+}
+
+/*
+Caveat emptor: I didn't immediately find a suitable 16-bit hash function, so
+I rolled my own, and I cannot vouch for its performance.
+I found K here: https://www.eecs.umich.edu/courses/eecs380/ALG/niemann/s_has.htm
+Apparently it is based on something Knuth said.
+It is on my TODO list to find a proper one
+ */
+#define K 40503
+static w_uint hash(const char* str) {
+    w_uint H = 0;
+    while(*str) {
+        H += K * str[0];
+        str++;
+    }
+    return H;
+}
+
+static W_value *find_hash_element(W_runtime *rt, HeapDict *dict, const char *key) {
+    HeapArray *buckets;
+    w_uint H;
+    W_value *val;
+
+    buckets = REAL_ADDR(rt->ram, dict->buckets.v.ap);
+
+    H = hash(key);
+    val = &buckets->values[(H++) & (buckets->dim - 1)];
+    while(val->type == WV_CONS) {
+        HeapCons *cons = REAL_ADDR(rt->ram, val->v.ap);
+        W_value *car = &cons->car;
+        const char *ikey = w_as_string(rt, car);
+        if(!strcmp(key, ikey))
+            return val;
+        val = &buckets->values[(H++) & (buckets->dim - 1)];
+    }
+    return NULL;
+}
+
+static W_value *dict_get(W_runtime *rt, W_value *dictv, W_value *keyv) {
+    const char *key;
+    char buffer[W_STR_SIZE+1];
+    W_value *consv;
+    HeapDict *dict;
+
+    assert(dictv->type == WV_DICT);
+
+    dict = REAL_ADDR(rt->ram, dictv->v.ap);
+    assert(dict->buckets.type == WV_ARR); /* should've handled this already */
+
+    key = w_as_string_cvrt(rt, keyv, buffer, sizeof(buffer));
+    consv = find_hash_element(rt, dict, key);
+    if(consv) {
+        HeapCons *cons = REAL_ADDR(rt->ram, consv->v.ap);
+        return &cons->cdr;
+    }
+    return NULL;
+}
+
+/* Assumes dictv, keyv and val are all on the stack.
+If they're not then they could move around during garbage collections,
+which complicates matters a lot. */
+static int dict_put(W_runtime *rt, W_value *dictv, W_value *keyv, W_value *val) {
+    const char *key;
+    char buffer[W_STR_SIZE+1];
+    W_value *consv;
+    HeapDict *dict;
+    HeapCons *cons;
+
+    assert(dictv->type == WV_DICT);
+
+    dict = REAL_ADDR(rt->ram, dictv->v.ap);
+    assert(dict->buckets.type == WV_ARR); /* should've handled this already */
+
+    key = w_as_string_cvrt(rt, keyv, buffer, sizeof(buffer));
+    consv = find_hash_element(rt, dict, key);
+    if(consv) {
+        cons = REAL_ADDR(rt->ram, consv->v.ap);
+        cons->cdr = *val;
+    } else {
+        HeapArray *buckets = REAL_ADDR(rt->ram, dict->buckets.v.ap);
+        w_uint H = hash(key);
+        W_value *bucket;
+
+        /* TODO: If the hash is full, we're going to have to rehash... */
+
+        if(rt->sp == MAX_STACK)
+            return w_error("stack overflow @%d", __LINE__);
+        consv = &rt->stack[rt->sp++];
+        consv->type = WV_CONS;
+        consv->v.ap = rt_alloc(rt, HO_CONS, sizeof(HeapCons));
+        if(!consv->v.ap)
+            return 0;
+        cons = REAL_ADDR(rt->ram, consv->v.ap);
+        cons->car = *keyv;
+        cons->cdr = *val;
+
+        bucket = &buckets->values[(H++) & (buckets->dim - 1)];
+        while(bucket->type == WV_CONS) {
+            bucket = &buckets->values[(H++) & (buckets->dim - 1)];
+        }
+        bucket->type = WV_CONS;
+        bucket->v.ap = consv->v.ap;
+        rt->sp--;
+    }
+    return 1;
 }
 
 static w_uint find_line_meta(const char *meta, w_ptr pc) {
@@ -1970,6 +2182,8 @@ static int run(W_runtime *rt, w_ptr pc) {
                 break;
 
             case I_GOSUB  :
+                if(rt->sp == MAX_STACK)
+                    return w_error("%u: stack overflow @%d", find_line(rt, pc), __LINE__);
                 stack[rt->sp].type = WV_PTR;
                 stack[rt->sp].v.p = pc;
                 rt->sp++;
@@ -2132,49 +2346,48 @@ static int run(W_runtime *rt, w_ptr pc) {
             } break;
 
             case I_DIM : {
+                if(rt->sp == MAX_STACK)
+                    return w_error("%u: stack overflow @%d", find_line(rt, pc), __LINE__);
                 var = &stack[rt->sp++];
                 var->type = WV_ARR;
-                var->v.ap = rt_alloc(rt, HO_ARRAY, sizeof(HeapArray) + operand * sizeof(W_value));
-                if(!var->v.ap)
-                    return 0;
-                array = REAL_ADDR(rt->ram, var->v.ap);
-                array->dim = operand;
-                for(index = 0; index < operand; index++) {
-                    var = &array->values[index];
-                    var->type = WV_NUM;
-                    var->v.n = 0;
-                }
+                var->v.ap = dim(rt, operand);
             } break;
             case I_ASET : {
                 W_value *val;
                 assert(rt->sp >= 3);
                 var = &stack[rt->sp-3];
-                if(var->type != WV_ARR)
-                    return w_error("%u: not an array in assignment", find_line(rt, pc));
-                array = REAL_ADDR(rt->ram, var->v.ap);
-                index = w_as_number(rt, &stack[rt->sp-2]);
-                if(index <= 0 || index > array->dim)
-                    return w_error("%u: array index out of bounds", find_line(rt, pc));
-                var = &array->values[index - 1];
-                val = &stack[rt->sp-1];
-                var->type = val->type;
-                var->v = val->v;
-                rt->sp -= 3;
+                if(var->type == WV_ARR) {
+                    array = REAL_ADDR(rt->ram, var->v.ap);
+                    index = w_as_number(rt, &stack[rt->sp-2]);
+                    if(index <= 0 || index > array->dim)
+                        return w_error("%u: array index out of bounds", find_line(rt, pc));
+                    var = &array->values[index - 1];
+                    val = &stack[rt->sp-1];
+                    var->type = val->type;
+                    var->v = val->v;
+                    rt->sp -= 3;
+                } else if(var->type == WV_DICT) {
+                } else
+                    return w_error("%u: not an array/dictionary in assignment", find_line(rt, pc));
             } break;
             case I_AGET : {
                 assert(rt->sp >= 2);
                 var = &stack[rt->sp-2];
-                if(var->type != WV_ARR)
-                    return w_error("%u: not an array in expression", find_line(rt, pc));
-                array = REAL_ADDR(rt->ram, var->v.ap);
-                index = w_as_number(rt, &stack[rt->sp-1]);
-                if(index <= 0 || index > array->dim)
-                    return w_error("%u: array index out of bounds", find_line(rt, pc));
-                var = &array->values[index - 1];
-                rt->sp -= 2;
-                stack[rt->sp].type = var->type;
-                stack[rt->sp].v = var->v;
-                rt->sp++;
+                if(var->type == WV_ARR) {
+                    if(rt->sp == MAX_STACK)
+                        return w_error("%u: stack overflow @%d", find_line(rt, pc), __LINE__);
+                    array = REAL_ADDR(rt->ram, var->v.ap);
+                    index = w_as_number(rt, &stack[rt->sp-1]);
+                    if(index <= 0 || index > array->dim)
+                        return w_error("%u: array index out of bounds", find_line(rt, pc));
+                    var = &array->values[index - 1];
+                    rt->sp -= 2;
+                    stack[rt->sp].type = var->type;
+                    stack[rt->sp].v = var->v;
+                    rt->sp++;
+                } else if(var->type == WV_DICT) {
+                } else
+                    return w_error("%u: not an array/dictionary in expression", find_line(rt, pc));
             } break;
 
             default:
@@ -2213,6 +2426,8 @@ int w_gosub(W_runtime *rt, const char *sub) {
     /* Push the address of the last instruction in the bytecode (which
     will be an I_END) onto the stack, so that if a RETURN is encountered
     it will just end gracefully. */
+    if(rt->sp == MAX_STACK)
+        return w_error("stack overflow @%d", __LINE__);
     rt->stack[rt->sp].type = WV_PTR;
     rt->stack[rt->sp].v.n = rt->ncode-2;
     oldsp = rt->sp++;
@@ -2260,6 +2475,10 @@ int w_show_variables(W_runtime *rt) {
                 }
             }
             w_print_fun("]\n");
+        } else if(val->type == WV_DICT) {
+            /* FIXME */
+        } else if(val->type == WV_CONS) {
+            /* FIXME */
         }
 
         a = var->next;
@@ -2426,6 +2645,53 @@ int w_return_string(W_runtime *rt, const char *str) {
  * These functions are built-in to the interpreter by default. See `w_init_stdlib()`
  * in the Adding functions to the interpreter subsection
  */
+
+/**
+ * `DICT()`
+ * :   Returns an empty dictionary object
+ */
+static int bif_dict(W_runtime *rt, int argc, W_value *argv) {
+    int icapacity = 8;
+    if(argc > 0)
+        icapacity =  w_as_number(rt, &argv[0]);
+    rt->variables[0].v.ap = dict(rt, icapacity);
+    if(!rt->variables[0].v.ap)
+        return 0;
+    rt->variables[0].type = WV_DICT;
+    return 1;
+}
+
+/**
+ * `DGET(dict, key)`
+ * :   TODO
+ */
+static int bif_dget(W_runtime *rt, int argc, W_value *argv) {
+    W_value *val;
+    if(argc != 2)
+        return w_error("%u: DGET() expects two arguments", w_current_line(rt));
+    if(argv[0].type != WV_DICT)
+        return w_error("%u: DGET() expects a dictionary as its first arg", w_current_line(rt));
+    val = dict_get(rt, &argv[0], &argv[1]);
+    if(!val)
+        return w_error("%u: key not found in dict", w_current_line(rt));
+    rt->variables[0] = *val;
+    return 1;
+}
+
+/**
+ * `DPUT(dict, key, value)`
+ * :   TODO
+ */
+static int bif_dput(W_runtime *rt, int argc, W_value *argv) {
+    if(argc != 3)
+        return w_error("%u: DPUT() expects three arguments", w_current_line(rt));
+    if(argv[0].type != WV_DICT)
+        return w_error("%u: DPUT() expects a dictionary as its first arg", w_current_line(rt));
+    if(!dict_put(rt, &argv[0], &argv[1], &argv[2]))
+        return 0;
+
+    return 1;
+}
 
 /**
  * `PRINT(v1,v2,v3,...)`
@@ -3259,6 +3525,9 @@ static int bif_vget(W_runtime *rt, int argc, W_value *argv) {
 
 void w_init_stdlib() {
     w_add_function("ERROR", bif_error);
+    w_add_function("DICT", bif_dict);
+    w_add_function("DGET", bif_dget);
+    w_add_function("DPUT", bif_dput);
     w_add_function("PRINT", bif_print);
     w_add_function("INPUT", bif_input);
     w_add_function("MIN", bif_min);

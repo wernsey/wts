@@ -61,7 +61,7 @@ typedef signed short   w_int;
 typedef unsigned short w_uint;
 typedef unsigned short w_ptr;
 
-typedef enum {WV_NUM, WV_DSTR, WV_CSTR, WV_ARR, WV_PTR} W_type;
+typedef enum {WV_NUM, WV_DSTR, WV_CSTR, WV_ARR, WV_DICT, WV_CONS, WV_PTR} W_type;
 
 /**
  * ## Structures

@@ -53,6 +53,24 @@ static int rand_xkcd() {
 }
 #endif
 
+#if 0
+#define TEST_HASH
+#define K 40503
+static w_uint hash(const char* str) {
+    w_uint H = 0;
+    while(*str) {
+        H += K * str[0];
+        str++;
+    }
+    return H;
+}
+
+void test_hash(const char *in) {
+    w_uint h = hash(in);
+    printf("hash('%s') = %u [%04X]\n", in, h, h);
+}
+#endif
+
 int main(int argc, char *argv[]) {
     FILE *file;
 
@@ -66,6 +84,18 @@ int main(int argc, char *argv[]) {
 #define MAX_CHK_VARS 8
     struct {char *var; enum {SET, GET} op; } chkvars[MAX_CHK_VARS];
     int nchkvars = 0;
+
+#ifdef TEST_HASH
+    test_hash("foo");
+    test_hash("bar");
+    test_hash("baz");
+    test_hash("fred");
+    test_hash("a");
+    test_hash("b");
+    test_hash("");
+    test_hash("xyz");
+    test_hash("xyzzy");
+#endif
 
     while ((c = getopt(argc, argv, "b:c:DEiuvg:s:r:h")) != -1)
         switch (c) {
