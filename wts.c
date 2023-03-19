@@ -1636,6 +1636,8 @@ static int isdptr(W_value *val) {
     return val->type == WV_DSTR || val->type == WV_ARR || val->type == WV_CONS || val->type == WV_DICT;
 }
 
+#define CHAR_PTR(x) REAL_ADDR(rt->ram, x + sizeof(struct HeapObj))
+
 #if DEBUG_GC
 static void gc_debug_memory(W_runtime *rt) {
     w_ptr addr = rt->heap;
@@ -2026,6 +2028,14 @@ static int dict_put(W_runtime *rt, W_value *dictv, W_value *keyv, W_value *val) 
         w_uint H = hash(key);
         W_value *bucket;
 
+        if(!w_is_string(keyv)) {
+            size_t len = strlen(key);
+            keyv->type = WV_DSTR;
+            keyv->v.sp = rt_alloc(rt, HO_STRING, len + 1);
+            if(!keyv->v.sp) return 0;
+            strcpy(CHAR_PTR(keyv->v.sp), key);
+        }
+
         /* TODO: If the hash is full, we're going to have to rehash... */
 
         if(rt->sp == MAX_STACK)
@@ -2076,8 +2086,6 @@ w_uint w_current_line(W_runtime *rt) {
     return find_line_meta(rt->meta, rt->pc);
 }
 
-#define CHAR_PTR(x) REAL_ADDR(rt->ram, x + sizeof(struct HeapObj))
-
 int w_init_runtime(W_runtime *rt, W_bytecode *bc) {
     const W_bytecode_header *hdr;
     W_meta_header *metahdr;
@@ -2107,6 +2115,10 @@ int w_init_runtime(W_runtime *rt, W_bytecode *bc) {
     rt->bump = rt->heap;
 
     return 1;
+}
+
+static int valid_operand(W_value *v) {
+    return !(v->type == WV_ARR || v->type == WV_CONS || v->type == WV_DICT);
 }
 
 static int run(W_runtime *rt, w_ptr pc) {
@@ -2241,8 +2253,9 @@ static int run(W_runtime *rt, w_ptr pc) {
             {
                 w_int a, b, c;
                 assert(rt->sp >= 2);
-                if(stack[rt->sp - 1].type == WV_ARR || stack[rt->sp - 2].type == WV_ARR)
-                    return w_error("%u: arithmetic on array", find_line(rt, pc));
+
+                if(!valid_operand(&stack[rt->sp - 1]) || !valid_operand(&stack[rt->sp - 2]))
+                    return w_error("%u: Invalid operand for arithmetic", find_line(rt, pc));
 
                 b = w_as_number(rt, &stack[--rt->sp]);
                 a = w_as_number(rt, &stack[--rt->sp]);
@@ -2273,8 +2286,10 @@ static int run(W_runtime *rt, w_ptr pc) {
                 w_int a;
                 assert(rt->sp >= 1);
                 var = &stack[rt->sp - 1];
-                if(var->type == WV_ARR)
-                    return w_error("%u: 'not' on array", find_line(rt, pc));
+
+                if(!valid_operand(&stack[rt->sp - 1]))
+                    return w_error("%u: Invalid operand for 'not'", find_line(rt, pc));
+
                 a = !w_as_number(rt, var);
                 var->type = WV_NUM;
                 var->v.n = a;
@@ -2284,8 +2299,9 @@ static int run(W_runtime *rt, w_ptr pc) {
                 const char *a, *b;
                 size_t alen, blen, len;
                 assert(rt->sp >= 2);
-                if(stack[rt->sp - 1].type == WV_ARR || stack[rt->sp - 2].type == WV_ARR)
-                    return w_error("%u: concat on array", find_line(rt, pc));
+
+                if(!valid_operand(&stack[rt->sp - 1]) || !valid_operand(&stack[rt->sp - 2]))
+                    return w_error("%u: Invalid operand for concatenation", find_line(rt, pc));
 
                 b = w_as_string_cvrt(rt, &stack[rt->sp-1], cvt1, sizeof cvt1);
                 a = w_as_string_cvrt(rt, &stack[rt->sp-2], cvt2, sizeof cvt2);
@@ -2318,8 +2334,9 @@ static int run(W_runtime *rt, w_ptr pc) {
             {
                 w_int c;
                 assert(rt->sp >= 2);
-                if(stack[rt->sp - 1].type == WV_ARR || stack[rt->sp - 2].type == WV_ARR)
-                    return w_error("%u: comparison on array", find_line(rt, pc));
+
+                if(!valid_operand(&stack[rt->sp - 1]) || !valid_operand(&stack[rt->sp - 2]))
+                    return w_error("%u: Invalid operand for comparison", find_line(rt, pc));
 
                 if(stack[rt->sp - 2].type == WV_NUM) {
                     w_int b = w_as_number(rt, &stack[--rt->sp]);
@@ -2367,6 +2384,9 @@ static int run(W_runtime *rt, w_ptr pc) {
                     var->v = val->v;
                     rt->sp -= 3;
                 } else if(var->type == WV_DICT) {
+                     if(!dict_put(rt, var, &stack[rt->sp-2], &stack[rt->sp-1]))
+                        return 0;
+                    rt->sp -= 3;
                 } else
                     return w_error("%u: not an array/dictionary in assignment", find_line(rt, pc));
             } break;
@@ -2374,8 +2394,6 @@ static int run(W_runtime *rt, w_ptr pc) {
                 assert(rt->sp >= 2);
                 var = &stack[rt->sp-2];
                 if(var->type == WV_ARR) {
-                    if(rt->sp == MAX_STACK)
-                        return w_error("%u: stack overflow @%d", find_line(rt, pc), __LINE__);
                     array = REAL_ADDR(rt->ram, var->v.ap);
                     index = w_as_number(rt, &stack[rt->sp-1]);
                     if(index <= 0 || index > array->dim)
@@ -2386,6 +2404,16 @@ static int run(W_runtime *rt, w_ptr pc) {
                     stack[rt->sp].v = var->v;
                     rt->sp++;
                 } else if(var->type == WV_DICT) {
+                    var = dict_get(rt, var, &stack[rt->sp-1]);
+                    if(!var) {
+                        /* TODO: I might prefer it if it returns "", but haven't decided */
+                        return w_error("%u: key not found in dict", find_line(rt, pc));
+                    } else {
+                        rt->sp -= 2;
+                        stack[rt->sp].type = var->type;
+                        stack[rt->sp].v = var->v;
+                        rt->sp++;
+                    }
                 } else
                     return w_error("%u: not an array/dictionary in expression", find_line(rt, pc));
             } break;
@@ -2437,7 +2465,34 @@ int w_gosub(W_runtime *rt, const char *sub) {
     return rv;
 }
 
+void show_value(W_runtime *rt, W_value *val) {
+    if(val->type == WV_NUM) {
+        w_printf("%d", w_as_number(rt, val));
+    } else if(val->type == WV_DSTR || val->type == WV_CSTR) {
+        w_print_fun("\"");
+        out_string(w_as_string_cvrt(rt, val, buffer1, sizeof(buffer1)));
+        w_print_fun("\"");
+    } else if(val->type == WV_DICT) {
+        int i;
+        HeapDict *dic = REAL_ADDR(rt->ram, val->v.ap);
+        HeapArray *array = REAL_ADDR(rt->ram, dic->buckets.v.ap);
+        w_print_fun("{");
+        for(i = 0; i < array->dim; i++) {
+            val = &array->values[i];
+            if(val->type == WV_CONS) {
+                HeapCons *cons = REAL_ADDR(rt->ram, val->v.ap);
+                show_value(rt, &cons->car);
+                w_print_fun(": ");
+                show_value(rt, &cons->cdr);
+                w_print_fun(", ");
+            }
+        }
+        w_print_fun("}");
+    }
+}
+
 int w_show_variables(W_runtime *rt) {
+    int i;
     w_ptr a;
 #if W_REENTRANT
     char buffer1[W_STR_SIZE+1];
@@ -2461,24 +2516,32 @@ int w_show_variables(W_runtime *rt) {
             w_print_fun("\"\n");
         } else if(val->type == WV_ARR) {
             HeapArray *array;
-            int i;
             array = REAL_ADDR(rt->ram, val->v.ap);
             w_printf("%-16s DIM[%d] = [", vname, array->dim);
             for(i = 0; i < array->dim; i++) {
                 val = &array->values[i];
-                if(val->type == WV_NUM) {
-                    w_printf("%d, ", w_as_number(rt, val));
-                } else if(val->type == WV_DSTR || val->type == WV_CSTR) {
-                    w_print_fun("\"");
-                    out_string(w_as_string_cvrt(rt, val, buffer1, sizeof(buffer1)));
-                    w_print_fun("\", ");
-                }
+                show_value(rt, val);
+                w_print_fun(", ");
             }
             w_print_fun("]\n");
         } else if(val->type == WV_DICT) {
-            /* FIXME */
+            HeapDict *dic = REAL_ADDR(rt->ram, val->v.ap);
+            HeapArray *array = REAL_ADDR(rt->ram, dic->buckets.v.ap);
+            w_printf("%-16s DICT = {", vname, array->dim);
+            for(i = 0; i < array->dim; i++) {
+                val = &array->values[i];
+                if(val->type == WV_CONS) {
+                    HeapCons *cons = REAL_ADDR(rt->ram, val->v.ap);
+                    show_value(rt, &cons->car);
+                    w_print_fun(": ");
+                    show_value(rt, &cons->cdr);
+                    w_print_fun(", ");
+                }
+            }
+            w_print_fun("}\n");
+
         } else if(val->type == WV_CONS) {
-            /* FIXME */
+            /* You can't directly assign Conses to variables - yet. */
         }
 
         a = var->next;
@@ -2647,13 +2710,18 @@ int w_return_string(W_runtime *rt, const char *str) {
  */
 
 /**
- * `DICT()`
- * :   Returns an empty dictionary object
+ * `DICT([n])`
+ * :   Returns an empty dictionary object with capacity for
+ *     at least `n` (default 8) entries.
  */
 static int bif_dict(W_runtime *rt, int argc, W_value *argv) {
     int icapacity = 8;
-    if(argc > 0)
-        icapacity =  w_as_number(rt, &argv[0]);
+    if(argc > 0) {
+        /* Ensure that the capacity is a power of 2 */
+        int acapacity = w_as_number(rt, &argv[0]);
+        while(icapacity < acapacity)
+            icapacity <<= 1;
+    }
     rt->variables[0].v.ap = dict(rt, icapacity);
     if(!rt->variables[0].v.ap)
         return 0;
@@ -2661,7 +2729,8 @@ static int bif_dict(W_runtime *rt, int argc, W_value *argv) {
     return 1;
 }
 
-/**
+#if 0
+/*
  * `DGET(dict, key)`
  * :   TODO
  */
@@ -2678,7 +2747,7 @@ static int bif_dget(W_runtime *rt, int argc, W_value *argv) {
     return 1;
 }
 
-/**
+/*
  * `DPUT(dict, key, value)`
  * :   TODO
  */
@@ -2692,6 +2761,7 @@ static int bif_dput(W_runtime *rt, int argc, W_value *argv) {
 
     return 1;
 }
+#endif
 
 /**
  * `PRINT(v1,v2,v3,...)`
@@ -3526,8 +3596,6 @@ static int bif_vget(W_runtime *rt, int argc, W_value *argv) {
 void w_init_stdlib() {
     w_add_function("ERROR", bif_error);
     w_add_function("DICT", bif_dict);
-    w_add_function("DGET", bif_dget);
-    w_add_function("DPUT", bif_dput);
     w_add_function("PRINT", bif_print);
     w_add_function("INPUT", bif_input);
     w_add_function("MIN", bif_min);
