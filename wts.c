@@ -2060,6 +2060,41 @@ static int dict_put(W_runtime *rt, W_value *dictv, W_value *keyv, W_value *val) 
     return 1;
 }
 
+static W_value *dict_next(W_runtime *rt, HeapDict *dict, const char *key) {
+    HeapArray *buckets;
+    w_uint H;
+    W_value *val;
+
+    buckets = REAL_ADDR(rt->ram, dict->buckets.v.ap);
+
+    if(key) {
+        H = hash(key) & (buckets->dim - 1);
+        val = &buckets->values[H];
+        while(val->type == WV_CONS) {
+            HeapCons *cons = REAL_ADDR(rt->ram, val->v.ap);
+            W_value *car = &cons->car;
+            const char *ikey = w_as_string(rt, car);
+            if(!strcmp(key, ikey)) {
+                H++;
+                goto gotcha;
+            }
+        }
+        return NULL; /* key not found */
+    } else {
+        H = 0;
+    }
+
+gotcha:
+
+    do {
+        if(H >= buckets->dim) return NULL;
+        val = &buckets->values[H++];
+    } while(val->type != WV_CONS);
+
+    HeapCons *cons = REAL_ADDR(rt->ram, val->v.ap);
+    return &cons->car;
+}
+
 static w_uint find_line_meta(const char *meta, w_ptr pc) {
     w_ptr a, last = 0xFFFF;
     W_meta_header *metahdr = (W_meta_header *)meta;
@@ -2726,6 +2761,34 @@ static int bif_dict(W_runtime *rt, int argc, W_value *argv) {
     if(!rt->variables[0].v.ap)
         return 0;
     rt->variables[0].type = WV_DICT;
+    return 1;
+}
+
+/*
+ * `DNEXT(dict, key)`
+ * :   Finds the key following `key` in the dictionary `dict`.
+ *     Returns "" if `key` is the last one in the dictionary.
+ */
+static int bif_next(W_runtime *rt, int argc, W_value *argv) {
+    W_value *val;
+    if(argc < 1)
+        return w_error("%u: DNEXT() expects two arguments", w_current_line(rt));
+
+    if(argv[0].type != WV_DICT)
+        return w_error("%u: DNEXT() expects a dictionary as its first arg", w_current_line(rt));
+
+    HeapDict *dict = REAL_ADDR(rt->ram, argv[0].v.ap);
+
+    if(argc > 1)
+        val = dict_next(rt, dict, w_as_string(rt, &argv[1]));
+    else
+        val = dict_next(rt, dict, NULL);
+
+    if(!val)
+        return w_return_string(rt, "");
+
+    rt->variables[0] = *val;
+
     return 1;
 }
 
@@ -3596,6 +3659,7 @@ static int bif_vget(W_runtime *rt, int argc, W_value *argv) {
 void w_init_stdlib() {
     w_add_function("ERROR", bif_error);
     w_add_function("DICT", bif_dict);
+    w_add_function("DNEXT", bif_next);
     w_add_function("PRINT", bif_print);
     w_add_function("INPUT", bif_input);
     w_add_function("MIN", bif_min);
