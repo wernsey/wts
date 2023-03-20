@@ -4,11 +4,6 @@ WTS - What The Script!?
 
 */
 
-/*
-TODO: If you use an array in artihmetic, it will just fail silently
-treating it as 0, so maybe fix that next.
-*/
-
 #ifdef _MSC_VER
 #  define _CRT_SECURE_NO_WARNINGS
 #endif
@@ -25,7 +20,13 @@ treating it as 0, so maybe fix that next.
 /* I'll keep the code that helps me debug the GC
 around for a while longer, given its complexity */
 #ifndef DEBUG_GC
-#  define DEBUG_GC 1
+#  define DEBUG_GC 0
+#endif
+
+#ifndef STRESS_GC
+/* Do random garbage collections in rt_alloc() calls
+to check whether memory does not get trashed */
+#  define STRESS_GC 0
 #endif
 
 /* Version number written to the bytecode file */
@@ -54,6 +55,9 @@ static char buffer1[W_STR_SIZE+1], buffer2[W_STR_SIZE+1];
 That is, the total number of functions that can be registered through `w_add_function()`
 */
 #define MAX_FUNCTIONS   64
+
+/* Maximum number of elements in a dictionary. */
+#define MAX_DICT    128
 
 /* Operators recognised by the lexer */
 #define OPERATORS "+-*/&()[]=<>,;:@"
@@ -1762,7 +1766,9 @@ static unsigned int garbage_collect(W_runtime *rt) {
     w_printf("Garbage collecting... (%u + %u = %u)\n", rt->nvars, rt->sp, count);
 
     /* Step 0: Mark all the reachable objects... */
+    /*gc_debug_memory(rt);*/
     w_printf("Step 0...\n");
+
 #endif
     for(i = 0; i < count; i++) {
 #if DEBUG_GC
@@ -1867,13 +1873,24 @@ static unsigned int garbage_collect(W_runtime *rt) {
 
 #define ALIGN(x)  (((x) + 1) & 0xFFFE)
 
+#if STRESS_GC
+#  define rt_alloc(R,T,S) _rt_alloc(R,T,S,__LINE__)
+static w_ptr _rt_alloc(W_runtime *rt, HOType type, w_uint size, int line) {
+#else
 static w_ptr rt_alloc(W_runtime *rt, HOType type, w_uint size) {
+#endif
     w_uint tsize = ALIGN(sizeof(struct HeapObj) + size);
     /* Of course, the above makes the assumption that rt->ram[] is aligned */
     HeapObj *obj;
     w_ptr addr;
 
+#if STRESS_GC
+    if((rt->bump + tsize > W_MAX_RAM) || ((rand() % 100) < 30) ) {
+        w_printf("*** Garbage collecting @ line %d\n", line);
+#else
     if(rt->bump + tsize > W_MAX_RAM) {
+#endif
+
 #if DEBUG_GC
         unsigned int bytes = garbage_collect(rt);
         w_printf("*** Garbage collected %u bytes\n", bytes);
@@ -2024,9 +2041,10 @@ static int dict_put(W_runtime *rt, W_value *dictv, W_value *keyv, W_value *val) 
         cons = REAL_ADDR(rt->ram, consv->v.ap);
         cons->cdr = *val;
     } else {
-        HeapArray *buckets = REAL_ADDR(rt->ram, dict->buckets.v.ap);
+        HeapArray *buckets;
         w_uint H = hash(key);
         W_value *bucket;
+        w_ptr cons_ptr;
 
         if(!w_is_string(keyv)) {
             size_t len = strlen(key);
@@ -2040,12 +2058,17 @@ static int dict_put(W_runtime *rt, W_value *dictv, W_value *keyv, W_value *val) 
 
         if(rt->sp == MAX_STACK)
             return w_error("stack overflow @%d", __LINE__);
+        cons_ptr = rt_alloc(rt, HO_CONS, sizeof(HeapCons));
         consv = &rt->stack[rt->sp++];
         consv->type = WV_CONS;
-        consv->v.ap = rt_alloc(rt, HO_CONS, sizeof(HeapCons));
+        consv->v.ap = cons_ptr;
         if(!consv->v.ap)
             return 0;
+
+        dict = REAL_ADDR(rt->ram, dictv->v.ap);
+        buckets = REAL_ADDR(rt->ram, dict->buckets.v.ap);
         cons = REAL_ADDR(rt->ram, consv->v.ap);
+
         cons->car = *keyv;
         cons->cdr = *val;
 
@@ -2062,6 +2085,7 @@ static int dict_put(W_runtime *rt, W_value *dictv, W_value *keyv, W_value *val) 
 
 static W_value *dict_next(W_runtime *rt, HeapDict *dict, const char *key) {
     HeapArray *buckets;
+    HeapCons *cons;
     w_uint H;
     W_value *val;
 
@@ -2091,7 +2115,7 @@ gotcha:
         val = &buckets->values[H++];
     } while(val->type != WV_CONS);
 
-    HeapCons *cons = REAL_ADDR(rt->ram, val->v.ap);
+    cons = REAL_ADDR(rt->ram, val->v.ap);
     return &cons->car;
 }
 
@@ -2398,11 +2422,13 @@ static int run(W_runtime *rt, w_ptr pc) {
             } break;
 
             case I_DIM : {
+                w_ptr ptr;
                 if(rt->sp == MAX_STACK)
                     return w_error("%u: stack overflow @%d", find_line(rt, pc), __LINE__);
+                ptr = dim(rt, operand);
                 var = &stack[rt->sp++];
                 var->type = WV_ARR;
-                var->v.ap = dim(rt, operand);
+                var->v.ap = ptr;
             } break;
             case I_ASET : {
                 W_value *val;
@@ -2757,6 +2783,8 @@ static int bif_dict(W_runtime *rt, int argc, W_value *argv) {
         while(icapacity < acapacity)
             icapacity <<= 1;
     }
+    if(icapacity > MAX_DICT)
+        return w_error("%u: Dictionaries are limited to %d elements", w_current_line(rt), MAX_DICT);
     rt->variables[0].v.ap = dict(rt, icapacity);
     if(!rt->variables[0].v.ap)
         return 0;
@@ -2764,20 +2792,21 @@ static int bif_dict(W_runtime *rt, int argc, W_value *argv) {
     return 1;
 }
 
-/*
+/**
  * `DNEXT(dict, key)`
  * :   Finds the key following `key` in the dictionary `dict`.
  *     Returns "" if `key` is the last one in the dictionary.
  */
 static int bif_next(W_runtime *rt, int argc, W_value *argv) {
     W_value *val;
+    HeapDict *dict;
     if(argc < 1)
         return w_error("%u: DNEXT() expects two arguments", w_current_line(rt));
 
     if(argv[0].type != WV_DICT)
         return w_error("%u: DNEXT() expects a dictionary as its first arg", w_current_line(rt));
 
-    HeapDict *dict = REAL_ADDR(rt->ram, argv[0].v.ap);
+    dict = REAL_ADDR(rt->ram, argv[0].v.ap);
 
     if(argc > 1)
         val = dict_next(rt, dict, w_as_string(rt, &argv[1]));
