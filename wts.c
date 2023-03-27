@@ -1937,6 +1937,7 @@ static w_ptr dict(W_runtime *rt, w_uint icapacity) {
         return 0;
 
     dic = REAL_ADDR(rt->ram, ap);
+    dic->fill = 0;
     dic->buckets.type = WV_NUM;
     dic->buckets.v.n = 0;
 
@@ -2020,6 +2021,47 @@ static W_value *dict_get(W_runtime *rt, W_value *dictv, W_value *keyv) {
     return NULL;
 }
 
+static int rehash(W_runtime *rt, W_value *dictv) {
+    int i;
+    HeapDict *dict = REAL_ADDR(rt->ram, dictv->v.ap);
+    HeapArray *buckets = REAL_ADDR(rt->ram, dict->buckets.v.ap), *new_buckets;
+    w_ptr new_buckets_ptr;
+
+    if(buckets->dim >= MAX_DICT)
+        return w_error("Dict capacity (%d) exceeded", MAX_DICT);
+
+    new_buckets_ptr = dim(rt, buckets->dim * 2);
+    if(!new_buckets_ptr)
+        return 0;
+
+    dict = REAL_ADDR(rt->ram, dictv->v.ap);
+    buckets = REAL_ADDR(rt->ram, dict->buckets.v.ap);
+    new_buckets = REAL_ADDR(rt->ram, new_buckets_ptr);
+
+    /* printf("Rehashing: %d -> %d\n", buckets->dim, new_buckets->dim); */
+
+    for(i = 0; i < buckets->dim; i++) {
+        W_value *val = &buckets->values[i];
+        if(val->type == WV_CONS) {
+            HeapCons *cons = REAL_ADDR(rt->ram, val->v.ap);
+            W_value *car = &cons->car;
+            const char *key = w_as_string(rt, car);
+            w_uint H = hash(key);
+
+            W_value *bucket = &new_buckets->values[(H++) & (new_buckets->dim - 1)];
+            while(bucket->type == WV_CONS) {
+                bucket = &new_buckets->values[(H++) & (new_buckets->dim - 1)];
+            }
+            bucket->type = WV_CONS;
+            bucket->v.ap = val->v.ap;
+            /*printf(" * '%s' to bucket %d\n", key, (H + new_buckets->dim - 1) & (new_buckets->dim - 1));*/
+        }
+    }
+
+    dict->buckets.v.ap = new_buckets_ptr;
+    return 1;
+}
+
 /* Assumes dictv, keyv and val are all on the stack.
 If they're not then they could move around during garbage collections,
 which complicates matters a lot. */
@@ -2038,23 +2080,30 @@ static int dict_put(W_runtime *rt, W_value *dictv, W_value *keyv, W_value *val) 
     key = w_as_string_cvrt(rt, keyv, buffer, sizeof(buffer));
     consv = find_hash_element(rt, dict, key);
     if(consv) {
+        /* replacing an existing value in the dict */
         cons = REAL_ADDR(rt->ram, consv->v.ap);
         cons->cdr = *val;
     } else {
+        /* inserting a new value into the dict */
         HeapArray *buckets;
         w_uint H = hash(key);
         W_value *bucket;
         w_ptr cons_ptr;
 
+        /* printf("Inserting new key %s [%d]\n", key, dict->fill); */
+
         if(!w_is_string(keyv)) {
+            /* Note to self: I had this idea of using dicts to store
+            global variables in the scripts so that they carry over between
+            multiple executions of different scripts, but that won't work
+            for `WV_CSTR`s. To get around this you'd have to replace the
+            `!w_is_string(keyv)` with `val->type != WV_DSTR` */
             size_t len = strlen(key);
-            keyv->type = WV_DSTR;
             keyv->v.sp = rt_alloc(rt, HO_STRING, len + 1);
+            keyv->type = WV_DSTR;
             if(!keyv->v.sp) return 0;
             strcpy(CHAR_PTR(keyv->v.sp), key);
         }
-
-        /* TODO: If the hash is full, we're going to have to rehash... */
 
         if(rt->sp == MAX_STACK)
             return w_error("stack overflow @%d", __LINE__);
@@ -2067,6 +2116,13 @@ static int dict_put(W_runtime *rt, W_value *dictv, W_value *keyv, W_value *val) 
 
         dict = REAL_ADDR(rt->ram, dictv->v.ap);
         buckets = REAL_ADDR(rt->ram, dict->buckets.v.ap);
+        if(dict->fill >= buckets->dim * 3 / 4) {
+            if(!rehash(rt, dictv))
+                return 0;
+            dict = REAL_ADDR(rt->ram, dictv->v.ap);
+            buckets = REAL_ADDR(rt->ram, dict->buckets.v.ap);
+        }
+
         cons = REAL_ADDR(rt->ram, consv->v.ap);
 
         cons->car = *keyv;
@@ -2079,6 +2135,7 @@ static int dict_put(W_runtime *rt, W_value *dictv, W_value *keyv, W_value *val) 
         bucket->type = WV_CONS;
         bucket->v.ap = consv->v.ap;
         rt->sp--;
+        dict->fill++;
     }
     return 1;
 }
@@ -2149,10 +2206,8 @@ int w_init_runtime(W_runtime *rt, W_bytecode *bc) {
     const W_bytecode_header *hdr;
     W_meta_header *metahdr;
 
-    if(!bc || !rt) {
-        w_error("w_init_runtime: bad arguments");
-        return 0;
-    }
+    if(!bc || !rt)
+        return w_error("w_init_runtime: bad arguments");
     rt->bc = bc;
     rt->pc = 0;
 
@@ -2686,7 +2741,8 @@ const char *w_as_string(W_runtime *rt, W_value *val) {
 }
 
 const char *w_as_string_cvrt(W_runtime *rt, W_value *val, char buffer[], unsigned int bufsize) {
-    if(val->type == WV_NUM) {
+    switch(val->type) {
+        case WV_NUM:
 #ifdef NO_SNPRINTF
         sprintf(buffer, "%d", val->v.n);
         assert(strlen(buffer) < bufsize);
@@ -2694,19 +2750,22 @@ const char *w_as_string_cvrt(W_runtime *rt, W_value *val, char buffer[], unsigne
         snprintf(buffer, bufsize, "%d", val->v.n);
 #endif
         return buffer;
-    } else if(val->type == WV_CSTR) {
+    case WV_CSTR:
 #ifndef NDEBUG
         /* If you see this string, you used the `buffer`
         rather than the return value of `w_as_string_cvrt` */
         strncpy(buffer, "DEADBEEF", bufsize - 1);
 #endif
         return REAL_ADDR(rt->meta, val->v.sp);
-    } else if(val->type == WV_ARR) {
+    case WV_DSTR:
+        assert(val->type == WV_DSTR); /* We don't expect anything else... */
+        strncpy(buffer, CHAR_PTR(val->v.sp), bufsize-1);
+        buffer[bufsize-1] = '\0';
+        return buffer;
+    default:
         buffer[0] = '\0';
         return buffer;
     }
-    assert(val->type == WV_DSTR); /* We don't expect any WV_PTRs */
-    return strncpy(buffer, CHAR_PTR(val->v.sp), bufsize-1);
 }
 
 int w_is_number(W_value *val) {
@@ -2778,10 +2837,14 @@ int w_return_string(W_runtime *rt, const char *str) {
 static int bif_dict(W_runtime *rt, int argc, W_value *argv) {
     int icapacity = 8;
     if(argc > 0) {
-        /* Ensure that the capacity is a power of 2 */
         int acapacity = w_as_number(rt, &argv[0]);
         while(icapacity < acapacity)
             icapacity <<= 1;
+        /*
+        You can actually check if acapacity is a power of 2:
+        `v && !(v & (v - 1))`
+        but I've decided this way is more user-friendly
+        */
     }
     if(icapacity > MAX_DICT)
         return w_error("%u: Dictionaries are limited to %d elements", w_current_line(rt), MAX_DICT);
