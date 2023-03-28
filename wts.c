@@ -60,7 +60,7 @@ That is, the total number of functions that can be registered through `w_add_fun
 #define MAX_DICT    128
 
 /* Operators recognised by the lexer */
-#define OPERATORS "+-*/&()[]=<>,;:@"
+#define OPERATORS "+-*/&()[]=<>,;:@{}"
 
 /* These compilers don't have snprintf and vsnprintf */
 #if defined(__TURBOC__) || defined(__WATCOMC__) || defined(AZTEC_C)
@@ -226,7 +226,8 @@ typedef enum {
     I_ADD, I_SUB, I_MUL, I_DIV, I_MOD, I_CAT,
     I_AND, I_OR, I_NOT,
     I_CMPEQ, I_CMPLT, I_CMPLE,
-    I_DIM, I_ASET, I_AGET,
+    I_DIM, I_DICT, I_ASET, I_AGET,
+    I_DUP,
 } Instruction;
 
 typedef struct W_variable_meta {
@@ -650,7 +651,7 @@ static int parse_atom(Parser *parser);
  * ```
  * program = {line} EOF
  *
- * line = "\n"           (* empty lines *)
+ * line = NL             (* empty lines *)
  *      | ID ":" line    (* label *)
  *      | stmt
  */
@@ -714,6 +715,11 @@ static int parse_stmt(Parser *parser, w_ptr name) {
             EMIT_PTR(parser, I_PUSHV, var->index);
             if(!parse_expr(parser)) return 0;
             if(!expect(parser, ']')) return 0;
+            while(accept(parser, '[')) {
+                EMIT(parser, I_AGET);
+                if(!parse_expr(parser)) return 0;
+                if(!expect(parser, ']')) return 0;
+            }
             if(!expect(parser, '=')) return 0;
             if(!parse_expr(parser)) return 0;
             EMIT(parser, I_ASET);
@@ -951,6 +957,11 @@ static int parse_unary(Parser *parser) {
  *      | "@" ID
  *      | "(" expr ")"
  *      | FUNCTION "(" [args] ")"
+ *      | dictionary
+ *
+ * dictionary = "{" [ [NL] key ":" expr { "," [NL] key ":" expr} [","] ] "}"
+ *
+ * key = INT | STRING
  */
 static int parse_atom(Parser *parser) {
     w_ptr a;
@@ -967,10 +978,12 @@ static int parse_atom(Parser *parser) {
         if(!a) return 0;
         var = REAL_ADDR(parser->meta, a);
         EMIT_PTR(parser, I_PUSHV, var->index);
-        if(accept(parser, '[')) {
-            if(!parse_expr(parser)) return 0;
-            if(!expect(parser, ']')) return 0;
-            EMIT(parser, I_AGET);
+        if(peek(parser, '[')) {
+            while(accept(parser, '[')) {
+                if(!parse_expr(parser)) return 0;
+                if(!expect(parser, ']')) return 0;
+                EMIT(parser, I_AGET);
+            }
         } else if(accept(parser, '(')) {
             char *name = REAL_ADDR(parser->meta, var->name + sizeof(struct W_string_head));
             return w_error("%u: call to undefined function `%s`", parser->line, name);
@@ -1000,6 +1013,28 @@ static int parse_atom(Parser *parser) {
         EMIT_OPR(parser, I_PUSHN, nargs);
         EMIT_PTR(parser, I_CALL, fi);
         EMIT_OPR(parser, I_PUSHV, 0);
+    } else if(accept(parser, '{')) {
+        EMIT_OPR(parser, I_DICT, 8);
+        if(!accept(parser, '}')) {
+            do {
+                accept(parser, TT_NEWLINE); /* newlines after the comma are accepted */
+                if(peek(parser, '}')) break; /* comma before the closing brace: `,}` */
+                EMIT(parser, I_DUP);
+                if(accept(parser, TT_INT)) {
+                    w_int value = atoi(parser->lexeme);
+                    EMIT_OPR(parser, I_PUSHN, value);
+                } else if(accept(parser, TT_STR)) {
+                    a = intern_string(parser, parser->lexeme, parser->lpos);
+                    if(a == EMIT_ERROR) return 0;
+                    EMIT_PTR(parser, I_PUSHS, a);
+                } else
+                    return w_error("%u: key expected", parser->line);
+                if(!expect(parser, ':')) return 0;
+                if(!parse_expr(parser)) return 0;
+                EMIT(parser, I_ASET);
+            } while(accept(parser, ','));
+            if(!expect(parser, '}')) return 0;
+        }
     } else
         return w_error("%u: expression expected", parser->line);
     return 1;
@@ -1325,8 +1360,10 @@ static void dump_bytecode(const W_bytecode *bc) {
             case I_CMPLT : w_printf("%-8s\n", "CMPLT"); break;
             case I_CMPLE : w_printf("%-8s\n", "CMPLE"); break;
             case I_DIM  : w_printf("%-8s %-4d\n", "DIM", (w_int)operand); break;
+            case I_DICT : w_printf("%-8s %-4d\n", "DICT", (w_int)operand); break;
             case I_ASET : w_printf("%-8s\n", "ASET"); break;
             case I_AGET : w_printf("%-8s\n", "AGET"); break;
+            case I_DUP : w_printf("%-8s\n", "DUP"); break;
         }
     }
 }
@@ -2485,6 +2522,15 @@ static int run(W_runtime *rt, w_ptr pc) {
                 var->type = WV_ARR;
                 var->v.ap = ptr;
             } break;
+            case I_DICT: {
+                w_ptr ptr;
+                if(rt->sp == MAX_STACK)
+                    return w_error("%u: stack overflow @%d", find_line(rt, pc), __LINE__);
+                ptr = dict(rt, operand);
+                var = &stack[rt->sp++];
+                var->type = WV_DICT;
+                var->v.ap = ptr;
+            } break;
             case I_ASET : {
                 W_value *val;
                 assert(rt->sp >= 3);
@@ -2532,6 +2578,12 @@ static int run(W_runtime *rt, w_ptr pc) {
                     }
                 } else
                     return w_error("%u: not an array/dictionary in expression", find_line(rt, pc));
+            } break;
+            case I_DUP: {
+                if(rt->sp == MAX_STACK)
+                    return w_error("%u: stack overflow @%d", find_line(rt, pc), __LINE__);
+                stack[rt->sp] = stack[rt->sp-1];
+                rt->sp++;
             } break;
 
             default:
