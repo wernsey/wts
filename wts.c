@@ -184,7 +184,6 @@ enum TokenType {
     TT_AND, TT_OR, TT_NOT,
     TT_MOD,
     TT_NEQ, TT_LE, TT_GE,
-    TT_DIM,
 };
 
 static struct Keyword {
@@ -193,7 +192,6 @@ static struct Keyword {
 } keywords[] = {
     /* This list needs to stay sorted for the bsearch to work */
     {"AND", TT_AND},
-    {"DIM", TT_DIM},
     {"ELSE", TT_ELSE},
     {"END", TT_END},
     {"GOSUB", TT_GOSUB},
@@ -691,7 +689,6 @@ stmt_start:
  *      | "return"
  *      | "end"
  *      | "if" expr "then" stmt [ "else" stmt ]
- *      | "dim" ID "[" INT "]"
  *
  * args =  expr { "," expr }
  */
@@ -799,26 +796,6 @@ noargs:
         } else {
             *((w_ptr *)(parser->code + a)) = parser->ncode;
         }
-    } else if(accept(parser, TT_DIM)) {
-        w_int value;
-        if(!expect(parser, TT_ID)) return 0;
-        name = intern_string(parser, parser->lexeme, parser->lpos);
-        if(name == EMIT_ERROR) return 0;
-
-        a = get_variable(parser, parser->lexeme);
-        if(!a) return 0;
-
-        var = REAL_ADDR(parser->meta, a);
-
-        if(!expect(parser, '[')) return 0;
-        if(!expect(parser, TT_INT)) return 0;
-        value = atoi(parser->lexeme);
-        if(!expect(parser, ']')) return 0;
-
-        EMIT_OPR(parser, I_DIM, value);
-
-        EMIT_PTR(parser, I_POPV, var->index);
-
     } else
         return w_error("%u: statement expected", parser->line);
     return 1;
@@ -1013,8 +990,32 @@ static int parse_atom(Parser *parser) {
         EMIT_OPR(parser, I_PUSHN, nargs);
         EMIT_PTR(parser, I_CALL, fi);
         EMIT_OPR(parser, I_PUSHV, 0);
+    } else if(accept(parser, '[')) {
+        w_uint elems = 0;
+        w_ptr pos = parser->ncode;
+        EMIT(parser, I_DIM);
+        *((w_ptr *)(parser->code + pos)) |= WORD_OPERAND;
+        pos = parser->ncode;
+        EMIT(parser, I_NOP);
+        if(!accept(parser, ']')) {
+            do {
+                accept(parser, TT_NEWLINE); /* newlines after the comma are accepted */
+                if(peek(parser, ']')) break; /* comma before the closing brace: `,]` */
+                EMIT(parser, I_DUP);
+                EMIT_OPR(parser, I_PUSHN, ++elems);
+                if(!parse_expr(parser)) return 0;
+                EMIT(parser, I_ASET);
+            } while(accept(parser, ','));
+        }
+        *((w_ptr *)(parser->code + pos)) = elems;
+        if(!expect(parser, ']')) return 0;
     } else if(accept(parser, '{')) {
-        EMIT_OPR(parser, I_DICT, 8);
+        w_uint elems = 0, size = 8;
+        w_ptr pos = parser->ncode;
+        EMIT(parser, I_DICT);
+        *((w_ptr *)(parser->code + pos)) |= WORD_OPERAND;
+        pos = parser->ncode;
+        EMIT(parser, I_NOP);
         if(!accept(parser, '}')) {
             do {
                 accept(parser, TT_NEWLINE); /* newlines after the comma are accepted */
@@ -1032,9 +1033,12 @@ static int parse_atom(Parser *parser) {
                 if(!expect(parser, ':')) return 0;
                 if(!parse_expr(parser)) return 0;
                 EMIT(parser, I_ASET);
+                elems++;
             } while(accept(parser, ','));
             if(!expect(parser, '}')) return 0;
         }
+        while(size < elems * 4 / 3) size <<= 1;
+        *((w_ptr *)(parser->code + pos)) = size;
     } else
         return w_error("%u: expression expected", parser->line);
     return 1;
@@ -2634,14 +2638,22 @@ int w_gosub(W_runtime *rt, const char *sub) {
 }
 
 void show_value(W_runtime *rt, W_value *val) {
+    int i;
     if(val->type == WV_NUM) {
         w_printf("%d", w_as_number(rt, val));
     } else if(val->type == WV_DSTR || val->type == WV_CSTR) {
         w_print_fun("\"");
         out_string(w_as_string_cvrt(rt, val, buffer1, sizeof(buffer1)));
         w_print_fun("\"");
+    } else if(val->type == WV_ARR) {
+        HeapArray *array = REAL_ADDR(rt->ram, val->v.ap);
+        w_print_fun("[");
+        for(i = 0; i < array->dim; i++) {
+            show_value(rt, &array->values[i]);
+            w_print_fun(", ");
+        }
+        w_print_fun("]");
     } else if(val->type == WV_DICT) {
-        int i;
         HeapDict *dic = REAL_ADDR(rt->ram, val->v.ap);
         HeapArray *array = REAL_ADDR(rt->ram, dic->buckets.v.ap);
         w_print_fun("{");
@@ -2882,6 +2894,23 @@ int w_return_string(W_runtime *rt, const char *str) {
  */
 
 /**
+ * `DIM([n])`
+ * :   Returns an array with `n` elements.
+ *     `n` defaults to 10 if unspecified.
+ */
+static int bif_dim(W_runtime *rt, int argc, W_value *argv) {
+    int icapacity = 10;
+    if(argc > 0) {
+        icapacity = w_as_number(rt, &argv[0]);
+    }
+    rt->variables[0].v.ap = dim(rt, icapacity);
+    if(!rt->variables[0].v.ap)
+        return 0;
+    rt->variables[0].type = WV_ARR;
+    return 1;
+}
+
+/**
  * `DICT([n])`
  * :   Returns an empty dictionary object with capacity for
  *     at least `n` (default 8) entries.
@@ -2935,40 +2964,6 @@ static int bif_next(W_runtime *rt, int argc, W_value *argv) {
 
     return 1;
 }
-
-#if 0
-/*
- * `DGET(dict, key)`
- * :   TODO
- */
-static int bif_dget(W_runtime *rt, int argc, W_value *argv) {
-    W_value *val;
-    if(argc != 2)
-        return w_error("%u: DGET() expects two arguments", w_current_line(rt));
-    if(argv[0].type != WV_DICT)
-        return w_error("%u: DGET() expects a dictionary as its first arg", w_current_line(rt));
-    val = dict_get(rt, &argv[0], &argv[1]);
-    if(!val)
-        return w_error("%u: key not found in dict", w_current_line(rt));
-    rt->variables[0] = *val;
-    return 1;
-}
-
-/*
- * `DPUT(dict, key, value)`
- * :   TODO
- */
-static int bif_dput(W_runtime *rt, int argc, W_value *argv) {
-    if(argc != 3)
-        return w_error("%u: DPUT() expects three arguments", w_current_line(rt));
-    if(argv[0].type != WV_DICT)
-        return w_error("%u: DPUT() expects a dictionary as its first arg", w_current_line(rt));
-    if(!dict_put(rt, &argv[0], &argv[1], &argv[2]))
-        return 0;
-
-    return 1;
-}
-#endif
 
 /**
  * `PRINT(v1,v2,v3,...)`
@@ -3802,6 +3797,7 @@ static int bif_vget(W_runtime *rt, int argc, W_value *argv) {
 
 void w_init_stdlib() {
     w_add_function("ERROR", bif_error);
+    w_add_function("DIM", bif_dim);
     w_add_function("DICT", bif_dict);
     w_add_function("DNEXT", bif_next);
     w_add_function("PRINT", bif_print);
