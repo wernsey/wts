@@ -271,7 +271,7 @@ typedef struct parser {
     int clexeme;
 
     char *lexeme;
-    w_int lpos;
+    w_int lpos, len, llen[2];
 
     w_int fun_index, last_fun;
 
@@ -603,7 +603,9 @@ static int next_sym(Parser *parser) {
 
     parser->token = get_token(parser);
 
+    parser->len = parser->llen[parser->clexeme];
     parser->clexeme = (parser->clexeme + 1) & 0x1;
+    parser->llen[parser->clexeme] = parser->lpos;
     parser->lexeme = parser->lexemes[parser->clexeme];
 
     return parser->token;
@@ -690,7 +692,7 @@ static int parse_program(Parser *parser) {
         } else if(accept(parser, TT_PROC)) {
             w_ptr name;
             if(!expect(parser, TT_ID)) return 0;
-            name = intern_string(parser, parser->lexeme, parser->lpos);
+            name = intern_string(parser, parser->lexeme, parser->len);
             if(name == EMIT_ERROR) return 0;
             set_proc(parser, name, parser->ncode);
             /* TODO: Procedure parameters and body */
@@ -713,10 +715,9 @@ static int parse_stmts(Parser *parser) {
             return 1;
         if(!parse_stmt(parser))
             return 0;
+        if(!peek(parser, TT_EOF) && !expect(parser, TT_NEWLINE)) return 0;
     }
 }
-
-
 
 /**
  * stmt = ID [ "[" expr "]" ] "=" expr
@@ -736,7 +737,7 @@ static int parse_stmt(Parser *parser) {
 
     if(accept(parser, TT_ID)) {
 
-        w_ptr name = intern_string(parser, parser->lexeme, parser->lpos);
+        w_ptr name = intern_string(parser, parser->lexeme, parser->len);
         if(name == EMIT_ERROR) return 0;
 
         a = get_variable(parser, parser->lexeme);
@@ -865,6 +866,7 @@ elseif:
         return w_error("%u: FOR...NEXT not yet implemented", parser->line);
     } else
         return w_error("%u: statement expected", parser->line);
+
     return 1;
 }
 
@@ -1013,7 +1015,7 @@ static int parse_atom(Parser *parser) {
         w_int value = atoi(parser->lexeme);
         EMIT_OPR(parser, I_PUSHN, value);
     } else if(accept(parser, TT_STR)) {
-        a = intern_string(parser, parser->lexeme, parser->lpos);
+        a = intern_string(parser, parser->lexeme, parser->len);
         if(a == EMIT_ERROR) return 0;
         EMIT_PTR(parser, I_PUSHS, a);
     } else if(accept(parser, TT_ID)) {
@@ -1035,7 +1037,7 @@ static int parse_atom(Parser *parser) {
     } else if(accept(parser, '@')) {
         if(!accept(parser, TT_ID))
             return w_error("%u: Identifier expected after @", parser->line);
-        a = intern_string(parser, parser->lexeme, parser->lpos);
+        a = intern_string(parser, parser->lexeme, parser->len);
         if(a == EMIT_ERROR) return 0;
         EMIT_PTR(parser, I_PUSHS, a);
     } else if(accept(parser, '(')) {
@@ -1092,7 +1094,7 @@ static int parse_atom(Parser *parser) {
                     w_int value = atoi(parser->lexeme);
                     EMIT_OPR(parser, I_PUSHN, value);
                 } else if(accept(parser, TT_STR)) {
-                    a = intern_string(parser, parser->lexeme, parser->lpos);
+                    a = intern_string(parser, parser->lexeme, parser->len);
                     if(a == EMIT_ERROR) return 0;
                     EMIT_PTR(parser, I_PUSHS, a);
                 } else
