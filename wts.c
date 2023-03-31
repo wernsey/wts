@@ -179,7 +179,7 @@ enum TokenType {
     TT_ID, TT_FUNCTION,
     TT_PROC, TT_RETURN,
     TT_IF, TT_THEN, TT_ELSE, TT_ELSEIF,
-    TT_WHILE, TT_WEND,
+    TT_WHILE, TT_DO, TT_WEND, TT_LOOP, TT_UNTIL,
     TT_FOR, TT_TO, TT_STEP, TT_NEXT,
     TT_AND, TT_OR, TT_NOT,
     TT_MOD,
@@ -192,11 +192,13 @@ static struct Keyword {
 } keywords[] = {
     /* N.B. This list needs to stay sorted for the bsearch to work */
     {"AND", TT_AND},
+    {"DO", TT_DO},
     {"ELSE", TT_ELSE},
     {"ELSEIF", TT_ELSEIF},
     {"END", TT_END},
     {"FOR", TT_FOR},
     {"IF", TT_IF},
+    {"LOOP", TT_LOOP},
     {"MOD", TT_MOD},
     {"NEXT", TT_NEXT},
     {"NOT", TT_NOT},
@@ -206,6 +208,7 @@ static struct Keyword {
     {"STEP", TT_STEP},
     {"THEN", TT_THEN},
     {"TO", TT_TO},
+    {"UNTIL", TT_UNTIL},
     {"WEND", TT_WEND},
     {"WHILE", TT_WHILE},
     {NULL, 0}
@@ -654,6 +657,7 @@ static int is_stmt(Parser *parser) {
         case TT_RETURN:
         case TT_IF:
         case TT_WHILE:
+        case TT_DO:
         case TT_FOR: return 1;
     }
     return 0;
@@ -728,6 +732,8 @@ static int parse_stmts(Parser *parser) {
  *        {"elseif" expr "then" NL stmts }
  *        [ "else" NL stmts ]
  *        "end" "if"
+ *      | "while" expr "do" NL stmts "wend"
+ *      | "do" stmts "loop" ("until" | "while") expr
  *
  * args =  expr { "," expr }
  */
@@ -861,7 +867,40 @@ elseif:
         }
 
     } else if(accept(parser, TT_WHILE)) {
-        return w_error("%u: WHILE...WEND not yet implemented", parser->line);
+
+        a = parser->ncode;
+
+        if(!parse_expr(parser)) return 0;
+
+        EMIT_RESERVE(parser, I_JZ, a2);
+
+        if(!expect(parser, TT_DO)) return 0;
+        if(!expect(parser, TT_NEWLINE)) return 0;
+
+        if(!parse_stmts(parser)) return 0;
+
+        if(!expect(parser, TT_WEND)) return 0;
+
+        EMIT_PTR(parser, I_JMP, a);
+
+        SET_OPERAND(parser, a2, parser->ncode);
+
+    } else if(accept(parser, TT_DO)) {
+        a = parser->ncode;
+        if(!parse_stmts(parser)) return 0;
+
+        if(!expect(parser,TT_LOOP)) return 0;
+
+        if(accept(parser, TT_WHILE)) {
+            if(!parse_expr(parser)) return 0;
+            EMIT(parser, I_NOT);
+            EMIT_PTR(parser, I_JZ, a);
+        } else if(accept(parser, TT_UNTIL)) {
+            if(!parse_expr(parser)) return 0;
+            EMIT_PTR(parser, I_JZ, a);
+        } else
+            return w_error("%u: LOOP WHILE/UNTIL expected", parser->line);
+
     } else if(accept(parser, TT_FOR)) {
         return w_error("%u: FOR...NEXT not yet implemented", parser->line);
     } else
