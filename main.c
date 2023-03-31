@@ -210,6 +210,8 @@ int main(int argc, char *argv[]) {
         }
     }
 
+#if 0
+    /* To be reimplemented later... */
     for(i = 0; i < ngosubs; i++) {
         int res;
         if(verbose) printf("gosub %s:\n", gosubs[i]);
@@ -221,6 +223,10 @@ int main(int argc, char *argv[]) {
             return 1;
         }
     }
+#else
+    (void)gosubs;
+#endif
+
     if(verbose) printf(" ~ fin ~\n");
 
     if(variables) {

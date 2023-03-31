@@ -111,7 +111,7 @@ typedef struct W_meta_header {
     w_ptr strings;
     w_ptr vars;
     w_uint nvars;
-    w_ptr labels;
+    w_ptr procs;
     w_ptr lines;
 } W_meta_header;
 
@@ -174,12 +174,12 @@ static int my_stricmp(const char *p, const char *q) {
 enum TokenType {
     TT_ERROR = -1,
     TT_EOF = 0,
-
     TT_END, TT_NEWLINE,
     TT_INT, TT_STR,
     TT_ID, TT_FUNCTION,
-    TT_GOTO, TT_GOSUB, TT_RETURN,
-    TT_IF, TT_THEN, TT_ELSE,
+    TT_PROC, TT_RETURN,
+    TT_IF, TT_THEN, TT_ELSE, TT_ELSEIF,
+    TT_WHILE, TT_WEND,
     TT_FOR, TT_TO, TT_STEP, TT_NEXT,
     TT_AND, TT_OR, TT_NOT,
     TT_MOD,
@@ -190,21 +190,24 @@ static struct Keyword {
     const char *name;
     int token;
 } keywords[] = {
-    /* This list needs to stay sorted for the bsearch to work */
+    /* N.B. This list needs to stay sorted for the bsearch to work */
     {"AND", TT_AND},
     {"ELSE", TT_ELSE},
+    {"ELSEIF", TT_ELSEIF},
     {"END", TT_END},
-    {"GOSUB", TT_GOSUB},
-    {"GOTO", TT_GOTO},
+    {"FOR", TT_FOR},
     {"IF", TT_IF},
     {"MOD", TT_MOD},
     {"NEXT", TT_NEXT},
     {"NOT", TT_NOT},
     {"OR", TT_OR},
+    {"PROC", TT_PROC},
     {"RETURN", TT_RETURN},
     {"STEP", TT_STEP},
     {"THEN", TT_THEN},
     {"TO", TT_TO},
+    {"WEND", TT_WEND},
+    {"WHILE", TT_WHILE},
     {NULL, 0}
 };
 
@@ -218,9 +221,9 @@ typedef enum {
     I_PUSHN, I_PUSHS, /* Push Literal */
     I_PUSHV, /* Push Variable */
     I_POPV, /* Pop Variable */
-    I_GOTO, I_GOSUB, I_RET,
+    I_RET,
     I_JMP, I_JZ,
-    I_CALL,
+    I_CALL, I_CALLX, /* CALL for internal procs, CALLX for external procs */
     I_ADD, I_SUB, I_MUL, I_DIV, I_MOD, I_CAT,
     I_AND, I_OR, I_NOT,
     I_CMPEQ, I_CMPLT, I_CMPLE,
@@ -240,11 +243,11 @@ typedef struct W_string_head {
     w_ptr next;
 } W_string_head;
 
-typedef struct W_label {
+typedef struct W_proc {
     w_ptr name;
     w_ptr dest;
     w_ptr next;
-} W_label;
+} W_proc;
 
 typedef struct W_line_number {
     w_uint line;
@@ -283,7 +286,7 @@ typedef struct parser {
 
     w_ptr strings;
     w_ptr vars;
-    w_ptr labels;
+    w_ptr procs;
     w_ptr lines;
 
     w_uint nvars;
@@ -422,6 +425,18 @@ static w_ptr intern_string(Parser *parser, const char *str, unsigned char len) {
 #define EMIT_OPR(P, code, number) do{if(emit_opr(P, code, number) == EMIT_ERROR) return 0;}while(0)
 #define EMIT_PTR(P, code, ptr) do{if(emit_ptr(P, code, ptr) == EMIT_ERROR) return 0;}while(0)
 #define EMIT_STRING(P, str, len) do{if(emit_string(P, str, len) == EMIT_ERROR) return 0;}while(0)
+
+/* Emit an opcode, but reserve space for a WORD_OPERAND.
+The address of the operand is storred in `addrvar` */
+#define EMIT_RESERVE(P, opcode, addrvar)    do{ \
+                addrvar = P->ncode;             \
+                EMIT(P, opcode);                \
+                *((w_ptr *)(P->code + addrvar)) |= WORD_OPERAND; \
+                addrvar = P->ncode;        \
+                EMIT(P, I_NOP); } while(0)
+/* Sets the operand of an instruction previously emitted with EMIT_RESERVE */
+#define SET_OPERAND(P, addrvar, operand)    do{*((w_ptr *)(P->code + (addrvar))) = operand;}while(0)
+
 #define INTERN_STRING(P, str, len) do{if(intern_string(P, str, len) == EMIT_ERROR) return 0;}while(0)
 
 static w_ptr get_variable(Parser *parser, const char *name) {
@@ -451,16 +466,16 @@ static w_ptr get_variable(Parser *parser, const char *name) {
     return varptr;
 }
 
-static w_ptr set_label(Parser *parser, w_ptr name, w_ptr dest) {
-    W_label *label;
-    w_ptr label_ptr = const_alloc(parser, sizeof *label);
-    if(!label_ptr) return 0;
-    label = REAL_ADDR(parser->meta, label_ptr);
-    label->name = name;
-    label->dest = dest;
-    label->next = parser->labels;
-    parser->labels = label_ptr;
-    return label_ptr;
+static w_ptr set_proc(Parser *parser, w_ptr name, w_ptr dest) {
+    W_proc *proc;
+    w_ptr proc_ptr = const_alloc(parser, sizeof *proc);
+    if(!proc_ptr) return 0;
+    proc = REAL_ADDR(parser->meta, proc_ptr);
+    proc->name = name;
+    proc->dest = dest;
+    proc->next = parser->procs;
+    parser->procs = proc_ptr;
+    return proc_ptr;
 }
 
 static int get_token(Parser *parser) {
@@ -630,8 +645,21 @@ static int expect(Parser *parser, unsigned char s) {
     return 0;
 }
 
-static int parse_line(Parser *parser);
-static int parse_stmt(Parser *parser, w_ptr name);
+static int is_stmt(Parser *parser) {
+     switch(parser->token) {
+        case TT_ID:
+        case TT_FUNCTION:
+        case TT_RETURN:
+        case TT_IF:
+        case TT_WHILE:
+        case TT_FOR: return 1;
+    }
+    return 0;
+}
+
+static int parse_program(Parser *parser);
+static int parse_stmts(Parser *parser);
+static int parse_stmt(Parser *parser);
 static int parse_expr(Parser *parser);
 static int parse_or(Parser *parser);
 static int parse_and(Parser *parser);
@@ -647,61 +675,69 @@ static int parse_atom(Parser *parser);
  * # Syntax
  *
  * ```
- * program = {line} EOF
+ * program = { {NL} ( stmts | proc ) } EOF
  *
- * line = NL             (* empty lines *)
- *      | ID ":" line    (* label *)
- *      | stmt
+ * proc = "PROC" ID  (* TODO *)
  */
 
-static int parse_line(Parser *parser) {
-    w_ptr name;
+static int parse_program(Parser *parser) {
 
-    /* Gobble blank lines */
-stmt_start:
-    while(accept(parser, TT_NEWLINE));
+    while(!accept(parser, TT_EOF)) {
 
-    if(peek(parser, TT_EOF)) {
-        return 1;
-    } else if(accept(parser, TT_ID)) {
-        name = intern_string(parser, parser->lexeme, parser->lpos);
-        if(name == EMIT_ERROR) return 0;
-        if(accept(parser, ':')) {
-            set_label(parser, name, parser->ncode);
-            goto stmt_start;
+        while(accept(parser, TT_NEWLINE));
+        if(is_stmt(parser)) {
+            if(!parse_stmts(parser)) return 0;
+        } else if(accept(parser, TT_PROC)) {
+            w_ptr name;
+            if(!expect(parser, TT_ID)) return 0;
+            name = intern_string(parser, parser->lexeme, parser->lpos);
+            if(name == EMIT_ERROR) return 0;
+            set_proc(parser, name, parser->ncode);
+            /* TODO: Procedure parameters and body */
         } else {
-            if(!parse_stmt(parser, name)) return 0;
+            return w_error("%u: statement or procedure expected (%d)", parser->line, parser->token);
         }
-    } else {
-        if(!parse_stmt(parser, 0)) return 0;
     }
 
-    if(!peek(parser, TT_EOF) && !expect(parser, TT_NEWLINE)) return 0;
-
+    /*  */
     return 1;
 }
 
 /**
+ * stmts = { {NL} stmt }
+ */
+static int parse_stmts(Parser *parser) {
+    for(;;) {
+        while(accept(parser, TT_NEWLINE));
+        if(!is_stmt(parser))
+            return 1;
+        if(!parse_stmt(parser))
+            return 0;
+    }
+}
+
+
+
+/**
  * stmt = ID [ "[" expr "]" ] "=" expr
  *      | FUNCTION [ ["("] args [")"] ]
- *      | "goto" ID
- *      | "gosub" ID
- *      | "return"
- *      | "end"
+ *      | "return" [expr]
  *      | "if" expr "then" stmt [ "else" stmt ]
+ *      | "if" expr "then" NL stmts
+ *        {"elseif" expr "then" NL stmts }
+ *        [ "else" NL stmts ]
+ *        "end" "if"
  *
  * args =  expr { "," expr }
  */
-static int parse_stmt(Parser *parser, w_ptr name) {
+static int parse_stmt(Parser *parser) {
     w_ptr a, a2;
     W_variable_meta *var;
 
-    if(name || accept(parser, TT_ID)) {
+    if(accept(parser, TT_ID)) {
 
-        if(!name) {
-            name = intern_string(parser, parser->lexeme, parser->lpos);
-            if(name == EMIT_ERROR) return 0;
-        }
+        w_ptr name = intern_string(parser, parser->lexeme, parser->lpos);
+        if(name == EMIT_ERROR) return 0;
 
         a = get_variable(parser, parser->lexeme);
         if(!a) return 0;
@@ -752,50 +788,81 @@ static int parse_stmt(Parser *parser, w_ptr name) {
         assert(nargs < 256);
 noargs:
         EMIT_OPR(parser, I_PUSHN, (unsigned char)nargs);
-        EMIT_OPR(parser, I_CALL, fi);
-    } else if(accept(parser, TT_GOTO) || accept(parser, TT_GOSUB)) {
-        w_uint opcode = parser->last_token == TT_GOTO ? I_GOTO : I_GOSUB;
-        if(!expect(parser, TT_ID)) return 0;
-        name = intern_string(parser, parser->lexeme, parser->lpos);
-        if(name == EMIT_ERROR) return 0;
-
-        if(parser->ncode + sizeof(w_ptr) + sizeof(w_ptr) >= W_MAX_CODE) {
-            w_error("%u: insufficient code space", parser->line);
-            return EMIT_ERROR;
-        }
-        *((w_uint *)(parser->code + parser->ncode)) = opcode | WORD_OPERAND;
-        parser->ncode += sizeof(opcode);
-        *((w_uint *)(parser->code + parser->ncode)) = name;
-        parser->ncode += sizeof(name);
+        EMIT_OPR(parser, I_CALLX, fi);
 
     } else if(accept(parser, TT_RETURN)) {
+        /* TODO: Return is not really useful without subroutines... */
+        if(!accept(parser, TT_NEWLINE)) {
+            if(!parse_expr(parser)) return 0;
+            EMIT_PTR(parser, I_POPV, 0);
+        }
         EMIT(parser, I_RET);
-    } else if(accept(parser, TT_END)) {
-        EMIT(parser, I_END);
     } else if(accept(parser, TT_IF)) {
-
+#define MAX_ELSEIFS 16
+        w_ptr ends[MAX_ELSEIFS], nends = 0;
         if(!parse_expr(parser)) return 0;
-        a = parser->ncode;
-        EMIT(parser, I_JZ);
-        *((w_ptr *)(parser->code + a)) |= WORD_OPERAND;
-        a = parser->ncode;
-        EMIT(parser, I_NOP);
+
+        EMIT_RESERVE(parser, I_JZ, a);
 
         if(!expect(parser, TT_THEN)) return 0;
-        if(!parse_stmt(parser, 0)) return 0;
 
-        if(accept(parser, TT_ELSE)) {
-            a2 = parser->ncode;
-            EMIT(parser, I_JMP);
-            *((w_ptr *)(parser->code + a2)) |= WORD_OPERAND;
-            a2 = parser->ncode;
-            EMIT(parser, I_NOP);
-            *((w_ptr *)(parser->code + a)) = parser->ncode;
-            if(!parse_stmt(parser, 0)) return 0;
-            *((w_ptr *)(parser->code + a2)) = parser->ncode;
+        if(accept(parser, TT_NEWLINE)) {
+elseif:
+            if(!parse_stmts(parser)) return 0;
+
+            if(accept(parser, TT_END)) {
+
+                if(!expect(parser, TT_IF)) return 0;
+                SET_OPERAND(parser, a, parser->ncode);
+
+            } else if(accept(parser, TT_ELSEIF)) {
+
+                if(nends == MAX_ELSEIFS)
+                    return w_error("%u: Too many `ELSEIF`s", parser->line);
+
+                EMIT_RESERVE(parser, I_JMP, ends[nends]); nends++;
+                SET_OPERAND(parser, a, parser->ncode);
+                if(!parse_expr(parser)) return 0;
+                EMIT_RESERVE(parser, I_JZ, a);
+
+                if(!expect(parser, TT_THEN)) return 0;
+
+                if(!expect(parser, TT_NEWLINE)) return 0;
+                goto elseif;
+
+            } else if(accept(parser, TT_ELSE)) {
+
+                if(!expect(parser, TT_NEWLINE)) return 0;
+                EMIT_RESERVE(parser, I_JMP, a2);
+                SET_OPERAND(parser, a, parser->ncode);
+                if(!parse_stmts(parser)) return 0;
+                if(!expect(parser, TT_END)) return 0;
+                if(!expect(parser, TT_IF)) return 0;
+                SET_OPERAND(parser, a2, parser->ncode);
+
+            } else {
+                return w_error("%u: END IF expected", parser->line);
+            }
+
+            while(nends)
+                SET_OPERAND(parser, ends[--nends], parser->ncode);
+
         } else {
-            *((w_ptr *)(parser->code + a)) = parser->ncode;
+            if(!parse_stmt(parser)) return 0;
+            if(accept(parser, TT_ELSE)) {
+                EMIT_RESERVE(parser, I_JMP, a2);
+                SET_OPERAND(parser, a, parser->ncode);
+                if(!parse_stmt(parser)) return 0;
+                SET_OPERAND(parser, a2, parser->ncode);
+            } else {
+                SET_OPERAND(parser, a, parser->ncode);
+            }
         }
+
+    } else if(accept(parser, TT_WHILE)) {
+        return w_error("%u: WHILE...WEND not yet implemented", parser->line);
+    } else if(accept(parser, TT_FOR)) {
+        return w_error("%u: FOR...NEXT not yet implemented", parser->line);
     } else
         return w_error("%u: statement expected", parser->line);
     return 1;
@@ -988,7 +1055,7 @@ static int parse_atom(Parser *parser) {
         }
         assert(nargs < 256);
         EMIT_OPR(parser, I_PUSHN, nargs);
-        EMIT_PTR(parser, I_CALL, fi);
+        EMIT_PTR(parser, I_CALLX, fi);
         EMIT_OPR(parser, I_PUSHV, 0);
     } else if(accept(parser, '[')) {
         w_uint elems = 0;
@@ -1074,7 +1141,7 @@ static w_uint decode(unsigned char *code, w_ptr *pc, w_uint *operand) {
     return op;
 }
 
-static int fix_gotos(W_bytecode *bc) {
+static int resolve_procs(W_bytecode *bc) {
     w_ptr p = 0, a;
     w_uint opcode, operand = 0, addr;
 
@@ -1086,19 +1153,20 @@ static int fix_gotos(W_bytecode *bc) {
     while(p < hdr->code_size) {
         addr = p;
         opcode = decode(code, &p, &operand);
-        if(opcode == I_GOTO || opcode == I_GOSUB) {
+        if(opcode == I_CALL) {
+            /* FIXME: Verify that this is actually correct... */
             char *name = REAL_ADDR(meta, operand + sizeof(struct W_string_head));
-            a = metahdr->labels;
+            a = metahdr->procs;
             while(a) {
-                W_label *label = REAL_ADDR(meta, a);
-                char *lname = REAL_ADDR(meta, label->name + sizeof(struct W_string_head));
+                W_proc *proc = REAL_ADDR(meta, a);
+                char *lname = REAL_ADDR(meta, proc->name + sizeof(struct W_string_head));
                 if(!strcmp(name, lname)) {
-                    WORD_DEREF(code, addr + sizeof(addr)) = label->dest;
+                    WORD_DEREF(code, addr + sizeof(addr)) = proc->dest;
                     goto next;
                 }
-                a = label->next;
+                a = proc->next;
             }
-            w_error("%u: %s to undefined label '%s'", find_line_meta(meta, p), opcode == I_GOTO ? "GOTO" : "GOSUB", name);
+            w_error("%u: call to undefined proc '%s'", find_line_meta(meta, p), name);
             return 0;
         }
 next:
@@ -1126,7 +1194,7 @@ static void init_parser(Parser *parser, struct input_reader *reader) {
 
     parser->strings = 0;
     parser->vars = 0;
-    parser->labels = 0;
+    parser->procs = 0;
     parser->lines = 0;
     parser->nvars = 1; /* The var at index 0 is for the return value of functions */
 }
@@ -1151,7 +1219,7 @@ static int compile_pass(W_bytecode *bc, struct input_reader *reader) {
         return 0;
 
     while(!peek(&parser, TT_EOF)) {
-        if(!parse_line(&parser))
+        if(!parse_program(&parser))
             return 0;
     }
 
@@ -1176,10 +1244,10 @@ static int compile_pass(W_bytecode *bc, struct input_reader *reader) {
     metahdr->strings = parser.strings;
     metahdr->vars = parser.vars;
     metahdr->nvars = parser.nvars;
-    metahdr->labels = parser.labels;
+    metahdr->procs = parser.procs;
     metahdr->lines = parser.lines;
 
-    return fix_gotos(bc);
+    return resolve_procs(bc);
 }
 
 static void init_bytecode(W_bytecode *bc) {
@@ -1316,39 +1384,11 @@ static void dump_bytecode(const W_bytecode *bc) {
             case I_JMP  :
                 w_printf("%-8s %04X\n", "JMP", operand);
                 break;
-            case I_GOTO  :
-                w_printf("%-8s %04X ; ", "GOTO", operand);
-                a = metahdr->labels;
-                while(a) {
-                    W_label *label = REAL_ADDR(meta, a);
-                    if(label->dest == operand) {
-                        char *vname = REAL_ADDR(meta, label->name + sizeof(struct W_string_head));
-                        out_string(vname);
-                        break;
-                    }
-                    a = label->next;
-                }
-                w_print_fun("\n");
-                break;
-            case I_GOSUB  :
-                w_printf("%-8s %04X ; ", "GOSUB", operand);
-                a = metahdr->labels;
-                while(a) {
-                    W_label *label = REAL_ADDR(meta, a);
-                    if(label->dest == operand) {
-                        char *vname = REAL_ADDR(meta, label->name + sizeof(struct W_string_head));
-                        out_string(vname);
-                        break;
-                    }
-                    a = label->next;
-                }
-                w_print_fun("\n");
-                break;
             case I_RET : w_printf("RET\n"); break;
             case I_JZ  :
                 w_printf("%-8s %04X\n", "JZ", operand);
                 break;
-            case I_CALL  :
+            case I_CALLX  :
                 w_printf("%-8s %04X ; %s\n", "CALL", operand, functions[operand].name);
                 break;
             case I_ADD :   w_printf("%-8s\n", "ADD"); break;
@@ -1394,7 +1434,7 @@ void w_show_info(W_bytecode *bc) {
 
     w_printf(" * Strings .....: %04X\n", metahdr->strings);
     w_printf(" * Vars ........: %04X (%u)\n", metahdr->vars, metahdr->nvars);
-    w_printf(" * Labels ......: %04X\n", metahdr->labels);
+    w_printf(" * Procs .......: %04X\n", metahdr->procs);
     w_printf(" * Lines .......: %04X\n", metahdr->lines);
 
     if(metahdr->strings) {
@@ -1425,14 +1465,14 @@ void w_show_info(W_bytecode *bc) {
         }
     }
 
-    if(metahdr->labels) {
-        w_printf("Labels .........:\n");
-        a = metahdr->labels;
+    if(metahdr->procs) {
+        w_printf("Procs ..........:\n");
+        a = metahdr->procs;
         while(a) {
-            W_label *label = REAL_ADDR(meta, a);
-            char *vname = REAL_ADDR(meta, label->name);
-            w_printf("  %04X: %-16s => %04X\n", a, vname + sizeof(struct W_string_head), label->dest);
-            a = label->next;
+            W_proc *proc = REAL_ADDR(meta, a);
+            char *vname = REAL_ADDR(meta, proc->name);
+            w_printf("  %04X: %-16s => %04X\n", a, vname + sizeof(struct W_string_head), proc->dest);
+            a = proc->next;
         }
     }
 
@@ -1540,7 +1580,7 @@ static void fix_endianess(W_bytecode *bc) {
     metahdr->strings = fix_uint(metahdr->strings);
     metahdr->vars = fix_uint(metahdr->vars);
     metahdr->nvars = fix_uint(metahdr->nvars);
-    metahdr->labels = fix_uint(metahdr->labels);
+    metahdr->procs = fix_uint(metahdr->procs);
     metahdr->lines = fix_uint(metahdr->lines);
 
     if(metahdr->strings) {
@@ -1563,14 +1603,14 @@ static void fix_endianess(W_bytecode *bc) {
         }
     }
 
-    if(metahdr->labels) {
-        a = metahdr->labels;
+    if(metahdr->procs) {
+        a = metahdr->procs;
         while(a) {
-            W_label *label = REAL_ADDR(meta, a);
-            label->name = fix_uint(label->name);
-            label->dest = fix_uint(label->dest);
-            label->next = fix_uint(label->next);
-            a = label->next;
+            W_proc *proc = REAL_ADDR(meta, a);
+            proc->name = fix_uint(proc->name);
+            proc->dest = fix_uint(proc->dest);
+            proc->next = fix_uint(proc->next);
+            a = proc->next;
         }
     }
 
@@ -2344,10 +2384,9 @@ static int run(W_runtime *rt, w_ptr pc) {
                 break;
 
             case I_JMP  :
-            case I_GOTO  :
                 pc = operand;
                 break;
-
+            /*
             case I_GOSUB  :
                 if(rt->sp == MAX_STACK)
                     return w_error("%u: stack overflow @%d", find_line(rt, pc), __LINE__);
@@ -2356,7 +2395,7 @@ static int run(W_runtime *rt, w_ptr pc) {
                 rt->sp++;
                 pc = operand;
                 break;
-
+            */
             case I_RET :
                 if(rt->sp == 0 || stack[--rt->sp].type != WV_PTR)
                     return w_error("%u: bad return", find_line(rt, pc));
@@ -2371,7 +2410,7 @@ static int run(W_runtime *rt, w_ptr pc) {
                     pc = operand;
                 break;
 
-            case I_CALL  : {
+            case I_CALLX  : {
 
                 w_uint argc;
                 W_value *argv;
@@ -2608,16 +2647,16 @@ int w_gosub(W_runtime *rt, const char *sub) {
     W_meta_header *metahdr = (W_meta_header *)rt->meta;
     assert(rt->ncode > 0 && *((w_uint*)&rt->code[rt->ncode-2]) == I_END);
 
-    a = metahdr->labels;
+    a = metahdr->procs;
     while(a) {
-        W_label *label = REAL_ADDR(rt->meta, a);
-        char *vname = (char *)REAL_ADDR(rt->meta, label->name) + sizeof(struct W_string_head);
+        W_proc *proc = REAL_ADDR(rt->meta, a);
+        char *vname = (char *)REAL_ADDR(rt->meta, proc->name) + sizeof(struct W_string_head);
 
         if(!my_stricmp(vname, sub)) {
-            dest = label->dest;
+            dest = proc->dest;
             break;
         }
-        a = label->next;
+        a = proc->next;
     }
 
     if(dest == 0xFFFF)
@@ -3102,6 +3141,7 @@ static int bif_rnd(W_runtime *rt, int argc, W_value *argv) {
     return w_return_number(rt, v);
 }
 
+#if 0
 /**
  * `CALL(subroutine, [mustExist=1])`
  * :   Calls a subroutine named `subroutine`.
@@ -3134,6 +3174,7 @@ static int bif_call(W_runtime *rt, int argc, W_value *argv) {
     }
     return result;
 }
+#endif
 
 /**
  * `ERROR([msg])`
@@ -3820,7 +3861,7 @@ void w_init_stdlib() {
     w_add_function("INSTR", bif_instr);
     w_add_function("MATCH", bif_match);
     w_add_function("IIF", bif_iif);
-    w_add_function("CALL", bif_call);
+    /*w_add_function("CALL", bif_call);*/
     w_add_function("LLEN", bif_llen);
     w_add_function("LGET", bif_lget);
     w_add_function("LSET", bif_lset);

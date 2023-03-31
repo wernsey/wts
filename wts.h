@@ -226,7 +226,6 @@ int w_load_bytecode(W_bytecode *bc, const char *filename);
  *
  * * `int w_init_runtime(W_runtime *rt, W_bytecode *bc)`
  * * `int w_execute(W_runtime *rt)`
- * * `int w_gosub(W_runtime *rt, const char *sub)`
  * * `int w_show_variables(W_runtime *rt)`
  *
  * A `W_runtime` object is required to store the variables and stack and
@@ -235,10 +234,6 @@ int w_load_bytecode(W_bytecode *bc, const char *filename);
  *
  * `w_execute` then runs the bytecode. It returns 1 if the script ran to completion,
  * or 0 if an error occured.
- *
- * `w_gosub` can be used to execute a specific subroutine in a script. It
- * searches for a subroutine named `sub` in the runtime, and executes it
- * until a `RETURN` or `END` statement is encountered.
  *
  * It returns -1 if the subroutine couldn't be found, 0 if an error occurred,
  * or 1 on success.
