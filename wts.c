@@ -181,7 +181,7 @@ enum TokenType {
     TT_IF, TT_THEN, TT_ELSE, TT_ELSEIF,
     TT_WHILE, TT_DO, TT_WEND, TT_LOOP, TT_UNTIL,
     TT_BREAK, TT_CONTINUE,
-    TT_FOR, TT_TO, TT_STEP, TT_NEXT,
+    TT_FOR, TT_TO, TT_DOWNTO, TT_STEP, TT_NEXT,
     TT_AND, TT_OR, TT_NOT,
     TT_MOD,
     TT_NEQ, TT_LE, TT_GE,
@@ -196,6 +196,7 @@ static struct Keyword {
     {"BREAK", TT_BREAK},
     {"CONTINUE", TT_CONTINUE},
     {"DO", TT_DO},
+    {"DOWNTO", TT_DOWNTO},
     {"ELSE", TT_ELSE},
     {"ELSEIF", TT_ELSEIF},
     {"END", TT_END},
@@ -227,9 +228,9 @@ typedef enum {
     I_PUSHN, I_PUSHS, /* Push Literal */
     I_PUSHV, /* Push Variable */
     I_POPV, /* Pop Variable */
-    I_RET,
-    I_JMP, I_JZ,
+    I_JMP, I_JZ, I_JNZ,
     I_CALL, I_CALLX, /* CALL for internal procs, CALLX for external procs */
+    I_RET,
     I_ADD, I_SUB, I_MUL, I_DIV, I_MOD, I_CAT,
     I_AND, I_OR, I_NOT,
     I_CMPEQ, I_CMPLT, I_CMPLE,
@@ -691,6 +692,7 @@ static int parse_cat(Parser *parser);
 static int parse_term(Parser *parser);
 static int parse_factor(Parser *parser);
 static int parse_unary(Parser *parser);
+static int parse_value(Parser *parser);
 static int parse_atom(Parser *parser);
 
 /**
@@ -758,18 +760,28 @@ static void fix_breaks_and_continues(Parser *parser, w_ptr bdest, w_ptr cdest) {
  *        {"elseif" expr "then" NL stmts }
  *        [ "else" NL stmts ]
  *        "end" "if"
- *      | "while" expr "do" NL stmts "wend"
- *      | "do" stmts "loop" ("until" | "while") expr
+ *      | "while" expr "do" NL
+ *          stmts
+ *        "wend"
+ *      | "do" NL
+ *          stmts
+ *        "loop" ("until" | "while") expr
+ *      | "for" ID "=" expr ("to" | "downto") expr ["step" expr] NL
+ *          stmts
+ *        "next"
+ *      | "for" ID "=" expr ("to" | "downto") expr ["step" expr] stmt
+ *      | "break"
+ *      | "continue"
  *
  * args =  expr { "," expr }
  */
 static int parse_stmt(Parser *parser) {
-    w_ptr a, a2;
+    w_ptr a, a2, name;
     W_variable_meta *var;
     destinations breaks, continues;
     if(accept(parser, TT_ID)) {
 
-        w_ptr name = intern_string(parser, parser->lexeme, parser->len);
+        name = intern_string(parser, parser->lexeme, parser->len);
         if(name == EMIT_ERROR) return 0;
 
         a = get_variable(parser, parser->lexeme);
@@ -789,14 +801,13 @@ static int parse_stmt(Parser *parser) {
             if(!expect(parser, '=')) return 0;
             if(!parse_expr(parser)) return 0;
             EMIT(parser, I_ASET);
-        } else {
-
-            if(!accept(parser, '=')) {
-                char *name = REAL_ADDR(parser->meta, var->name + sizeof(struct W_string_head));
-                return w_error("%u: '=' expected, or call to undefined function `%s`", parser->line, name);
-            }
+        } else if(accept(parser, '=')) {
             if(!parse_expr(parser)) return 0;
             EMIT_PTR(parser, I_POPV, var->index);
+        } else {
+            /* TODO: We're adding procedure calls here later */
+            char *name = REAL_ADDR(parser->meta, var->name + sizeof(struct W_string_head));
+            return w_error("%u: '=' expected, or call to undefined function `%s`", parser->line, name);
         }
     } else if(accept(parser, TT_FUNCTION)) {
         w_uint nargs = 0, fi = parser->last_fun;
@@ -941,20 +952,81 @@ elseif:
         c = parser->ncode;
         if(accept(parser, TT_WHILE)) {
             if(!parse_expr(parser)) return 0;
-            EMIT(parser, I_NOT);
-            EMIT_PTR(parser, I_JZ, a);
+            EMIT_PTR(parser, I_JNZ, a);
         } else if(accept(parser, TT_UNTIL)) {
             if(!parse_expr(parser)) return 0;
             EMIT_PTR(parser, I_JZ, a);
-        } else
+        } else {
+            /* Let me just make a note here that QBasic doesn't actually
+            require the WHILE/UNTIL part; If you leave them out it will
+            be an infinite loop. */
             return w_error("%u: LOOP WHILE/UNTIL expected", parser->line);
+        }
 
         fix_breaks_and_continues(parser, parser->ncode, c);
         parser->breaks = breaks.prev;
         parser->continues = continues.prev;
 
     } else if(accept(parser, TT_FOR)) {
-        return w_error("%u: FOR...NEXT not yet implemented", parser->line);
+        if(!expect(parser, TT_ID))return 0;
+        name = intern_string(parser, parser->lexeme, parser->len);
+        a = get_variable(parser, parser->lexeme);
+        if(!a) return 0;
+        var = REAL_ADDR(parser->meta, a);
+        if(accept(parser, '=')) {
+            w_ptr end, step, cond, body1, body2, comp;
+
+            if(!parse_expr(parser)) return 0;
+            EMIT_PTR(parser, I_POPV, var->index);
+
+            if(accept(parser, TT_TO))
+                comp = TT_TO;
+            else if(accept(parser, TT_DOWNTO))
+                comp = TT_DOWNTO;
+            else
+                return w_error("%u: TO or DOWNTO expected", parser->line);
+
+            EMIT_RESERVE(parser, I_JMP, body1);
+
+            cond = parser->ncode;
+            EMIT_PTR(parser, I_PUSHV, var->index);
+            if(!parse_expr(parser)) return 0;
+            if(comp == TT_TO) {
+                EMIT(parser, I_CMPLE);
+                EMIT_RESERVE(parser, I_JZ, end);
+            } else {
+                EMIT(parser, I_CMPLT);
+                EMIT_RESERVE(parser, I_JNZ, end);
+            }
+            EMIT_RESERVE(parser, I_JMP, body2);
+
+            step = parser->ncode;
+            EMIT_PTR(parser, I_PUSHV, var->index);
+            if(accept(parser, TT_STEP)) {
+                if(!parse_expr(parser)) return 0;
+            } else {
+                EMIT_OPR(parser, I_PUSHN, comp == TT_TO ? 1 : -1);
+            }
+            EMIT(parser, I_ADD);
+            EMIT_PTR(parser, I_POPV, var->index);
+            EMIT_PTR(parser, I_JMP, cond);
+
+            SET_OPERAND(parser, body1, parser->ncode);
+            SET_OPERAND(parser, body2, parser->ncode);
+
+            if(accept(parser, TT_NEWLINE)) {
+                if(!parse_stmts(parser)) return 0;
+                if(!expect(parser, TT_NEXT))return 0;
+            } else {
+                if(!parse_stmt(parser)) return 0;
+            }
+            EMIT_PTR(parser, I_JMP, step);
+
+            SET_OPERAND(parser, end, parser->ncode);
+
+        } else {
+            return w_error("%u: bad FOR loop", parser->line);
+        }
     } else if(accept(parser, TT_BREAK)) {
         if(!parser->breaks)
             return w_error("%u: Can't break here", parser->line);
@@ -1089,57 +1161,34 @@ static int parse_factor(Parser *parser) {
 }
 
 /**
- * unary = ["-"|"+"] atom
+ * unary = ["-"|"+"] value
  */
 static int parse_unary(Parser *parser) {
     if(accept(parser, '-')) {
         EMIT_OPR(parser, I_PUSHN, 0);
-        if(!parse_atom(parser)) return 0;
+        if(!parse_value(parser)) return 0;
         EMIT(parser, I_SUB);
         return 1;
     } else if(accept(parser, '+')) { /* do nothing */ }
-    return parse_atom(parser);
+    return parse_value(parser);
 }
 
 /**
- * atom = INT
- *      | STRING
- *      | ID [ "[" expr "]" ]
- *      | "@" ID
+ * value = "@" ID
  *      | "(" expr ")"
  *      | FUNCTION "(" [args] ")"
  *      | dictionary
+ *      | atom
  *
  * dictionary = "{" [ [NL] key ":" expr { "," [NL] key ":" expr} [","] ] "}"
  *
  * key = INT | STRING
  */
-static int parse_atom(Parser *parser) {
+static int parse_value(Parser *parser) {
     w_ptr a;
-    if(accept(parser, TT_INT)) {
-        w_int value = atoi(parser->lexeme);
-        EMIT_OPR(parser, I_PUSHN, value);
-    } else if(accept(parser, TT_STR)) {
-        a = intern_string(parser, parser->lexeme, parser->len);
-        if(a == EMIT_ERROR) return 0;
-        EMIT_PTR(parser, I_PUSHS, a);
-    } else if(accept(parser, TT_ID)) {
-        W_variable_meta *var;
-        a = get_variable(parser, parser->lexeme);
-        if(!a) return 0;
-        var = REAL_ADDR(parser->meta, a);
-        EMIT_PTR(parser, I_PUSHV, var->index);
-        if(peek(parser, '[')) {
-            while(accept(parser, '[')) {
-                if(!parse_expr(parser)) return 0;
-                if(!expect(parser, ']')) return 0;
-                EMIT(parser, I_AGET);
-            }
-        } else if(accept(parser, '(')) {
-            char *name = REAL_ADDR(parser->meta, var->name + sizeof(struct W_string_head));
-            return w_error("%u: call to undefined function `%s`", parser->line, name);
-        }
-    } else if(accept(parser, '@')) {
+    if(accept(parser, '@')) {
+        /* TODO: The '@' will only work with global variables.
+        I might have to rethink it when I add local variables. */
         if(!accept(parser, TT_ID))
             return w_error("%u: Identifier expected after @", parser->line);
         a = intern_string(parser, parser->lexeme, parser->len);
@@ -1213,6 +1262,41 @@ static int parse_atom(Parser *parser) {
         }
         while(size < elems * 4 / 3) size <<= 1;
         *((w_ptr *)(parser->code + pos)) = size;
+    } else
+        return parse_atom(parser);
+    return 1;
+}
+
+/**
+ * atom = INT
+ *      | STRING
+ *      | ID { "[" expr "]" }
+ */
+static int parse_atom(Parser *parser) {
+    w_ptr a;
+    if(accept(parser, TT_INT)) {
+        w_int value = atoi(parser->lexeme);
+        EMIT_OPR(parser, I_PUSHN, value);
+    } else if(accept(parser, TT_STR)) {
+        a = intern_string(parser, parser->lexeme, parser->len);
+        if(a == EMIT_ERROR) return 0;
+        EMIT_PTR(parser, I_PUSHS, a);
+    } else if(accept(parser, TT_ID)) {
+        W_variable_meta *var;
+        a = get_variable(parser, parser->lexeme);
+        if(!a) return 0;
+        var = REAL_ADDR(parser->meta, a);
+        EMIT_PTR(parser, I_PUSHV, var->index);
+        if(peek(parser, '[')) {
+            while(accept(parser, '[')) {
+                if(!parse_expr(parser)) return 0;
+                if(!expect(parser, ']')) return 0;
+                EMIT(parser, I_AGET);
+            }
+        } else if(accept(parser, '(')) {
+            char *name = REAL_ADDR(parser->meta, var->name + sizeof(struct W_string_head));
+            return w_error("%u: call to undefined function `%s`", parser->line, name);
+        }
     } else
         return w_error("%u: expression expected", parser->line);
     return 1;
@@ -1498,8 +1582,14 @@ static void dump_bytecode(const W_bytecode *bc) {
             case I_JZ  :
                 w_printf("%-8s %04X\n", "JZ", operand);
                 break;
+            case I_JNZ  :
+                w_printf("%-8s %04X\n", "JNZ", operand);
+                break;
+            case I_CALL  :
+                w_printf("%-8s %04X ; %s\n", "CALL", operand, "FIXME: Get the name of the proc");
+                break;
             case I_CALLX  :
-                w_printf("%-8s %04X ; %s\n", "CALL", operand, functions[operand].name);
+                w_printf("%-8s %04X ; %s\n", "CALLX", operand, functions[operand].name);
                 break;
             case I_ADD :   w_printf("%-8s\n", "ADD"); break;
             case I_SUB :   w_printf("%-8s\n", "SUB"); break;
@@ -2517,6 +2607,13 @@ static int run(W_runtime *rt, w_ptr pc) {
                     return w_error("%u: stack underflow @%d", find_line(rt, pc), __LINE__);
                 rt->sp--;
                 if(!w_as_number(rt, &stack[rt->sp]))
+                    pc = operand;
+                break;
+            case I_JNZ :
+                if(rt->sp == 0)
+                    return w_error("%u: stack underflow @%d", find_line(rt, pc), __LINE__);
+                rt->sp--;
+                if(w_as_number(rt, &stack[rt->sp]))
                     pc = operand;
                 break;
 
