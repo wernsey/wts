@@ -180,6 +180,7 @@ enum TokenType {
     TT_PROC, TT_RETURN,
     TT_IF, TT_THEN, TT_ELSE, TT_ELSEIF,
     TT_WHILE, TT_DO, TT_WEND, TT_LOOP, TT_UNTIL,
+    TT_BREAK, TT_CONTINUE,
     TT_FOR, TT_TO, TT_STEP, TT_NEXT,
     TT_AND, TT_OR, TT_NOT,
     TT_MOD,
@@ -192,6 +193,8 @@ static struct Keyword {
 } keywords[] = {
     /* N.B. This list needs to stay sorted for the bsearch to work */
     {"AND", TT_AND},
+    {"BREAK", TT_BREAK},
+    {"CONTINUE", TT_CONTINUE},
     {"DO", TT_DO},
     {"ELSE", TT_ELSE},
     {"ELSEIF", TT_ELSEIF},
@@ -264,6 +267,14 @@ struct input_reader {
     void *data;
 };
 
+/* Tracks breaks and continues in loops */
+#define MAX_B_AND_CS    8
+typedef struct destinations {
+    w_ptr addr[MAX_B_AND_CS];
+    w_uint type, n;
+    struct destinations *prev;
+} destinations;
+
 typedef struct parser {
 
     struct input_reader *reader;
@@ -293,6 +304,8 @@ typedef struct parser {
     w_ptr lines;
 
     w_uint nvars;
+
+    destinations *breaks, *continues;
 
     int token, last_token;
 
@@ -658,7 +671,10 @@ static int is_stmt(Parser *parser) {
         case TT_IF:
         case TT_WHILE:
         case TT_DO:
-        case TT_FOR: return 1;
+        case TT_FOR:
+        case TT_CONTINUE:
+        case TT_BREAK:
+            return 1;
     }
     return 0;
 }
@@ -723,6 +739,16 @@ static int parse_stmts(Parser *parser) {
     }
 }
 
+static void fix_breaks_and_continues(Parser *parser, w_ptr bdest, w_ptr cdest) {
+    int i;
+    for(i = 0; i < parser->breaks->n; i++) {
+        SET_OPERAND(parser, parser->breaks->addr[i], bdest);
+    }
+    for(i = 0; i < parser->continues->n; i++) {
+        SET_OPERAND(parser, parser->continues->addr[i], cdest);
+    }
+}
+
 /**
  * stmt = ID [ "[" expr "]" ] "=" expr
  *      | FUNCTION [ ["("] args [")"] ]
@@ -740,7 +766,7 @@ static int parse_stmts(Parser *parser) {
 static int parse_stmt(Parser *parser) {
     w_ptr a, a2;
     W_variable_meta *var;
-
+    destinations breaks, continues;
     if(accept(parser, TT_ID)) {
 
         w_ptr name = intern_string(parser, parser->lexeme, parser->len);
@@ -867,9 +893,16 @@ elseif:
         }
 
     } else if(accept(parser, TT_WHILE)) {
+        breaks.type = TT_WHILE;
+        continues.type = TT_WHILE;
+        breaks.n = 0;
+        continues.n = 0;
+        breaks.prev = parser->breaks;
+        continues.prev = parser->continues;
+        parser->breaks = &breaks;
+        parser->continues = &continues;
 
         a = parser->ncode;
-
         if(!parse_expr(parser)) return 0;
 
         EMIT_RESERVE(parser, I_JZ, a2);
@@ -885,12 +918,27 @@ elseif:
 
         SET_OPERAND(parser, a2, parser->ncode);
 
+        fix_breaks_and_continues(parser, parser->ncode, a);
+        parser->breaks = breaks.prev;
+        parser->continues = continues.prev;
+
     } else if(accept(parser, TT_DO)) {
+        w_ptr c;
+        breaks.type = TT_DO;
+        continues.type = TT_DO;
+        breaks.n = 0;
+        continues.n = 0;
+        breaks.prev = parser->breaks;
+        continues.prev = parser->continues;
+        parser->breaks = &breaks;
+        parser->continues = &continues;
+
         a = parser->ncode;
         if(!parse_stmts(parser)) return 0;
 
         if(!expect(parser,TT_LOOP)) return 0;
 
+        c = parser->ncode;
         if(accept(parser, TT_WHILE)) {
             if(!parse_expr(parser)) return 0;
             EMIT(parser, I_NOT);
@@ -901,8 +949,26 @@ elseif:
         } else
             return w_error("%u: LOOP WHILE/UNTIL expected", parser->line);
 
+        fix_breaks_and_continues(parser, parser->ncode, c);
+        parser->breaks = breaks.prev;
+        parser->continues = continues.prev;
+
     } else if(accept(parser, TT_FOR)) {
         return w_error("%u: FOR...NEXT not yet implemented", parser->line);
+    } else if(accept(parser, TT_BREAK)) {
+        if(!parser->breaks)
+            return w_error("%u: Can't break here", parser->line);
+        if(parser->breaks->n >= MAX_B_AND_CS)
+            return w_error("%u: Too many `break`s in this loop", parser->line);
+        EMIT_RESERVE(parser,I_JMP, parser->breaks->addr[parser->breaks->n]);
+        parser->breaks->n++;
+    } else if(accept(parser, TT_CONTINUE)) {
+        if(!parser->continues)
+            return w_error("%u: Can't continue here", parser->line);
+        if(parser->continues->n >= MAX_B_AND_CS)
+            return w_error("%u: Too many `continue`s in this loop", parser->line);
+        EMIT_RESERVE(parser,I_JMP, parser->continues->addr[parser->continues->n]);
+        parser->continues->n++;
     } else
         return w_error("%u: statement expected", parser->line);
 
@@ -1232,6 +1298,9 @@ static void init_parser(Parser *parser, struct input_reader *reader) {
 
     parser->meta_size = sizeof(struct W_meta_header);
     memset(parser->meta, 0, W_MAX_CONST);
+
+    parser->breaks = NULL;
+    parser->continues = NULL;
 
     parser->strings = 0;
     parser->vars = 0;
