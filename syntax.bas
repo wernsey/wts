@@ -1,0 +1,99 @@
+PRINT "`IF` statements"
+A = input("Input a number:")
+
+# Regular form of the IF statement:
+If A = 1 THEN
+    PRINT "ONE"
+    PRINT "SEE ME"
+ELSEIF A = 2 THEN
+    PRINT "TWO"
+ELSEIF A = 3 THEN
+    PRINT "THREE"
+ELSE
+    PRINT "Something else.."
+END IF
+
+# Shorter form `IF` statements:
+# If you follow the `THEN` with a statement, you don't need the `END IF`
+
+IF A = 4 then print "A is four"
+
+# You can use an `ELSE` in the shorter form...
+IF A = 5 then print "It is five" ELSE print "it is not five"
+
+# ... but `ELSEIF` is not valid in the shorter form.
+
+PRINT "`WHILE..WEND` loop:"
+A = 1
+WHILE A < 5 DO
+    PRINT "A is", A
+    A = A + 1
+WEND
+
+PRINT "`DO..LOOP...` loop:"
+A = 0
+DO
+    PRINT "A is ", A
+    A = A+1
+LOOP WHILE A < 5
+
+DO
+    A = A-1
+    PRINT "A is ", A
+LOOP UNTIL A = 0
+
+
+PRINT "`BREAK` and `CONTINUE` statements:"
+A = 0
+WHILE A <= 200 DO
+    A = A + 1
+    if A = 5 then break
+    if A = 2 then continue
+    PRINT "A is now", A
+
+    B = 0
+    DO
+        B = B+1
+        IF B = 2 THEN continue
+        IF B = A THEN BREAK
+        PRINT "B is now", B
+    LOOP UNTIL B > 100
+
+WEND
+
+PRINT "`FOR..TO` loop:"
+FOR I = 2 TO 10 STEP 2
+    PRINT "I is", I
+NEXT
+
+PRINT "`FOR..DOWNTO` loop:"
+FOR I = 20 DOWNTO 8 STEP -4
+    PRINT "I is", I
+NEXT
+
+PRINT "Simple form:"
+FOR I = 1 TO 5 PRINT "I is", I
+
+PRINT "`FOR..IN array` loop:"
+A = [23, 32, 12, 63, 58, 14, 87, 42, 36, 95]
+FOR I IN A
+    IF A[I] = 12 then continue
+    PRINT I, A[I]
+    IF A[I] = 58 then break
+NEXT
+
+PRINT "Simple form:"
+FOR I IN A PRINT A[I]
+
+PRINT "`FOR..IN dict` loop:"
+A = { "one":1, "two":2, "three":3, "four":4, "five":5, "six":6 }
+FOR K IN A
+    #if k = "six" then continue
+    PRINT K, A[K]
+    #if k = "five" then break
+NEXT
+
+PRINT "Simple form:"
+FOR K IN A PRINT K, A[K]
+
+PRINT "fin"

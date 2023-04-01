@@ -181,7 +181,7 @@ enum TokenType {
     TT_IF, TT_THEN, TT_ELSE, TT_ELSEIF,
     TT_WHILE, TT_DO, TT_WEND, TT_LOOP, TT_UNTIL,
     TT_BREAK, TT_CONTINUE,
-    TT_FOR, TT_TO, TT_DOWNTO, TT_STEP, TT_NEXT,
+    TT_FOR, TT_TO, TT_DOWNTO, TT_STEP, TT_NEXT, TT_IN,
     TT_AND, TT_OR, TT_NOT,
     TT_MOD,
     TT_NEQ, TT_LE, TT_GE,
@@ -202,6 +202,7 @@ static struct Keyword {
     {"END", TT_END},
     {"FOR", TT_FOR},
     {"IF", TT_IF},
+    {"IN", TT_IN},
     {"LOOP", TT_LOOP},
     {"MOD", TT_MOD},
     {"NEXT", TT_NEXT},
@@ -225,7 +226,7 @@ static int kw_cmp(const void *ap, const void *bp) {
 
 typedef enum {
     I_NOP, I_END,
-    I_PUSHN, I_PUSHS, /* Push Literal */
+    I_PUSHN, I_PUSHS, /* Push Literals */
     I_PUSHV, /* Push Variable */
     I_POPV, /* Pop Variable */
     I_JMP, I_JZ, I_JNZ,
@@ -234,8 +235,10 @@ typedef enum {
     I_ADD, I_SUB, I_MUL, I_DIV, I_MOD, I_CAT,
     I_AND, I_OR, I_NOT,
     I_CMPEQ, I_CMPLT, I_CMPLE,
-    I_DIM, I_DICT, I_ASET, I_AGET,
-    I_DUP,
+    I_DIM, I_DICT,  /* Creating arrays & dicts */
+    I_ASET, I_AGET, /* Accessings arrays/dicts */
+    I_FIRST, I_NEXT, /* Instructions for iterating through arrays/dicts */
+    I_DUP, I_CLR,
 } Instruction;
 
 typedef struct W_variable_meta {
@@ -770,6 +773,10 @@ static void fix_breaks_and_continues(Parser *parser, w_ptr bdest, w_ptr cdest) {
  *          stmts
  *        "next"
  *      | "for" ID "=" expr ("to" | "downto") expr ["step" expr] stmt
+ *      | "for" ID "in" expr NL
+ *          stmts
+ *        "next"
+ *      | "for" ID "in" expr stmt
  *      | "break"
  *      | "continue"
  *
@@ -968,13 +975,22 @@ elseif:
         parser->continues = continues.prev;
 
     } else if(accept(parser, TT_FOR)) {
+        w_ptr end, step, cond, body1, body2, comp;
+        breaks.type = TT_FOR;
+        continues.type = TT_FOR;
+        breaks.n = 0;
+        continues.n = 0;
+        breaks.prev = parser->breaks;
+        continues.prev = parser->continues;
+        parser->breaks = &breaks;
+        parser->continues = &continues;
+
         if(!expect(parser, TT_ID))return 0;
         name = intern_string(parser, parser->lexeme, parser->len);
         a = get_variable(parser, parser->lexeme);
         if(!a) return 0;
         var = REAL_ADDR(parser->meta, a);
         if(accept(parser, '=')) {
-            w_ptr end, step, cond, body1, body2, comp;
 
             if(!parse_expr(parser)) return 0;
             EMIT_PTR(parser, I_POPV, var->index);
@@ -1024,9 +1040,41 @@ elseif:
 
             SET_OPERAND(parser, end, parser->ncode);
 
+        } else if(accept(parser, TT_IN)) {
+
+            if(!parse_expr(parser)) return 0;
+            /* (1) This leaves an array/dict on the stack */
+            EMIT(parser, I_DUP);
+            EMIT(parser, I_FIRST);
+            EMIT_PTR(parser, I_POPV, var->index);
+
+            body1 = parser->ncode;
+            if(accept(parser, TT_NEWLINE)) {
+                if(!parse_stmts(parser)) return 0;
+                if(!expect(parser, TT_NEXT))return 0;
+            } else {
+                if(!parse_stmt(parser)) return 0;
+            }
+
+            step = parser->ncode;
+            EMIT(parser, I_DUP);
+            EMIT_PTR(parser, I_PUSHV, var->index);
+            EMIT_RESERVE(parser, I_NEXT, end);
+            EMIT_PTR(parser, I_POPV, var->index);
+
+            EMIT_PTR(parser, I_JMP, body1);
+
+            SET_OPERAND(parser, end, parser->ncode);
+
+            EMIT(parser, I_CLR); /* Clear the array/dict pushed at (1) */
+
         } else {
             return w_error("%u: bad FOR loop", parser->line);
         }
+
+        fix_breaks_and_continues(parser, parser->ncode, step);
+        parser->breaks = breaks.prev;
+        parser->continues = continues.prev;
     } else if(accept(parser, TT_BREAK)) {
         if(!parser->breaks)
             return w_error("%u: Can't break here", parser->line);
@@ -1607,7 +1655,10 @@ static void dump_bytecode(const W_bytecode *bc) {
             case I_DICT : w_printf("%-8s %-4d\n", "DICT", (w_int)operand); break;
             case I_ASET : w_printf("%-8s\n", "ASET"); break;
             case I_AGET : w_printf("%-8s\n", "AGET"); break;
+            case I_FIRST : w_printf("%-8s\n", "FIRST"); break;
+            case I_NEXT : w_printf("%-8s %04X\n", "NEXT", (w_int)operand); break;
             case I_DUP : w_printf("%-8s\n", "DUP"); break;
+            case I_CLR : w_printf("%-8s\n", "CLR"); break;
         }
     }
 }
@@ -2424,35 +2475,37 @@ static int dict_put(W_runtime *rt, W_value *dictv, W_value *keyv, W_value *val) 
 static W_value *dict_next(W_runtime *rt, HeapDict *dict, const char *key) {
     HeapArray *buckets;
     HeapCons *cons;
-    w_uint H;
-    W_value *val;
+    w_uint H = 0;
+    W_value *val, *car;
+    const char *ikey;
 
     buckets = REAL_ADDR(rt->ram, dict->buckets.v.ap);
 
     if(key) {
         H = hash(key) & (buckets->dim - 1);
         val = &buckets->values[H];
-        while(val->type == WV_CONS) {
-            HeapCons *cons = REAL_ADDR(rt->ram, val->v.ap);
-            W_value *car = &cons->car;
-            const char *ikey = w_as_string(rt, car);
-            if(!strcmp(key, ikey)) {
-                H++;
-                goto gotcha;
-            }
+        cons = REAL_ADDR(rt->ram, val->v.ap);
+        car = &cons->car;
+        ikey = w_as_string(rt, car);
+        while(strcmp(key, ikey)) {
+            val = &buckets->values[H];
+            if(val->type != WV_CONS)
+                return NULL;
+            H = (H + 1) & (buckets->dim - 1);
+            val = &buckets->values[H];
+            cons = REAL_ADDR(rt->ram, val->v.ap);
+            car = &cons->car;
+            ikey = w_as_string(rt, car);
         }
-        return NULL; /* key not found */
-    } else {
-        H = 0;
+        if(++H >= buckets->dim)
+            return NULL;
     }
-
-gotcha:
-
-    do {
-        if(H >= buckets->dim) return NULL;
-        val = &buckets->values[H++];
-    } while(val->type != WV_CONS);
-
+    val = &buckets->values[H];
+    while(val->type != WV_CONS) {
+        if(++H >= buckets->dim)
+            return NULL;
+        val = &buckets->values[H];
+    }
     cons = REAL_ADDR(rt->ram, val->v.ap);
     return &cons->car;
 }
@@ -2834,7 +2887,56 @@ static int run(W_runtime *rt, w_ptr pc) {
                     return w_error("%u: stack overflow @%d", find_line(rt, pc), __LINE__);
                 stack[rt->sp] = stack[rt->sp-1];
                 rt->sp++;
+                /*printf("DUP @ %04X: Stack @ %u\n", pc-2, rt->sp);*/
             } break;
+            case I_CLR: {
+                if(rt->sp == 0)
+                    return w_error("%u: stack underflow @%d", find_line(rt, pc), __LINE__);
+                rt->sp--;
+                /*printf("CLR @ %04X: Stack @ %u\n", pc-2, rt->sp);*/
+            } break;
+            case I_FIRST:
+                assert(rt->sp >= 1);
+                var = &stack[rt->sp-1];
+                if(var->type == WV_ARR) {
+                    var->type = WV_NUM;
+                    var->v.n = 1;
+                } else if(var->type == WV_DICT) {
+                    HeapDict *dict = REAL_ADDR(rt->ram, var->v.ap);
+                    *var = *dict_next(rt, dict, NULL);
+                } else
+                    return w_error("%u: not an array/dictionary in loop", find_line(rt, pc));
+                break;
+            case I_NEXT:
+                /* Pops an array/dict and the current index/key from the stack.
+                If it was the last key/index, it jumps to the operand, else
+                it pushes the next key/index onto the stack */
+                assert(rt->sp >= 2);
+                var = &stack[rt->sp-2];
+                if(var->type == WV_ARR) {
+                    array = REAL_ADDR(rt->ram, var->v.ap);
+                    index = w_as_number(rt, &stack[rt->sp-1]);
+                    rt->sp -= 2;
+                    if(index >= array->dim) {
+                        pc = operand;
+                    } else {
+                        stack[rt->sp].type = WV_NUM;
+                        stack[rt->sp].v.n = index + 1;
+                        rt->sp++;
+                    }
+                } else if(var->type == WV_DICT) {
+                    HeapDict *dict = REAL_ADDR(rt->ram, var->v.ap);
+                    const char *key = w_as_string(rt, &stack[rt->sp-1]);
+                    W_value *val = dict_next(rt, dict, key);
+                    rt->sp -= 2;
+                    if(!val) {
+                        pc = operand;
+                    } else {
+                        stack[rt->sp++] = *val;
+                    }
+                } else
+                    return w_error("%u: not an array/dictionary in loop", find_line(rt, pc));
+                break;
 
             default:
                 return w_error("%u: unknown instruction %02X", find_line(rt, pc), opcode);
