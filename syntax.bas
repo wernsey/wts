@@ -11,7 +11,7 @@ ELSEIF A = 3 THEN
     PRINT "THREE"
 ELSE
     PRINT "Something else.."
-END IF
+END # Alternatively, `END IF`
 
 # Shorter form `IF` statements:
 # If you follow the `THEN` with a statement, you don't need the `END IF`
@@ -99,11 +99,11 @@ FOR K IN A PRINT K, A[K]
 PRINT "`SELECT` statement (type 'exit' to quit):"
 DO
 SELECT INPUT()
-    CASE 1
+    CASE 1, 'a', "A"
         PRINT "Option 1"
-    CASE 2
+    CASE 2, "b", "B"
         PRINT "Option 2"
-    CASE 3
+    CASE 3, "c", "C"
         PRINT "Option 3"
     CASE "foo"
         PRINT "bar"
@@ -111,7 +111,10 @@ SELECT INPUT()
         PRINT "foo"
     CASE "exit"
         BREAK
-END SELECT
+    CASE "nothing" # You don't actually need a body
+    DEFAULT
+        PRINT "Default option"
+END # Alternatively, `END SELECT`
 LOOP
 
 PRINT "fin"

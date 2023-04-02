@@ -17,7 +17,6 @@ WTS - What The Script!?
  *        of the YIELDED state.
  *  [ ] You should be able to tell the interpreter to *YIELD* after a certain number of
  *      instructions for the case where a haywire script goes into an infinite loop.
- *  [x] Should I perhaps have a `REDIM()` function?
  *  [ ] I wonder how difficult it could be to turn into an [Actually Portable Executable][ape].
  *      See also [cosmopolitan][]
  *
@@ -81,7 +80,8 @@ That is, the total number of functions that can be registered through `w_add_fun
 #define MAX_DICT    128
 
 /* Max number of CASE clauses in a SELECT statement.
-Also the max number of ELSEIFs in a IF statement */
+Also the max number of ELSEIFs in a IF statement.
+Also the number of clauses (comma separated literals) per CASE. */
 #define MAX_CASES 32
 
 /* Operators recognised by the lexer */
@@ -210,7 +210,7 @@ enum TokenType {
     TT_AND, TT_OR, TT_NOT,
     TT_MOD,
     TT_NEQ, TT_LE, TT_GE,
-    TT_SELECT = 'A', TT_CASE,
+    TT_SELECT = 'A', TT_CASE, TT_DEFAULT,
 };
 
 static struct Keyword {
@@ -222,6 +222,7 @@ static struct Keyword {
     {"BREAK", TT_BREAK},
     {"CASE", TT_CASE},
     {"CONTINUE", TT_CONTINUE},
+    {"DEFAULT", TT_DEFAULT},
     {"DO", TT_DO},
     {"DOWNTO", TT_DOWNTO},
     {"ELSE", TT_ELSE},
@@ -475,12 +476,12 @@ static w_ptr intern_string(Parser *parser, const char *str, unsigned char len) {
 #define EMIT_STRING(P, str, len) do{if(emit_string(P, str, len) == EMIT_ERROR) return 0;}while(0)
 
 /* Emit an opcode, but reserve space for a WORD_OPERAND.
-The address of the operand is storred in `addrvar` */
-#define EMIT_RESERVE(P, opcode, addrvar)    do{ \
-                addrvar = P->ncode;             \
-                EMIT(P, opcode);                \
-                *((w_ptr *)(P->code + addrvar)) |= WORD_OPERAND; \
-                addrvar = P->ncode;        \
+The address of the operand is stored in `addrvar` */
+#define EMIT_RESERVE(P, opcode, addrvar)    do{               \
+                w_ptr addr = P->ncode;                        \
+                EMIT(P, opcode);                              \
+                *((w_ptr *)(P->code + addr)) |= WORD_OPERAND; \
+                addrvar = P->ncode;                           \
                 EMIT(P, I_NOP); } while(0)
 /* Sets the operand of an instruction previously emitted with EMIT_RESERVE */
 #define SET_OPERAND(P, addrvar, operand)    do{*((w_ptr *)(P->code + (addrvar))) = operand;}while(0)
@@ -804,7 +805,11 @@ static void fix_breaks_and_continues(Parser *parser, w_ptr bdest, w_ptr cdest) {
  *      | "if" expr "then" NL stmts
  *        {"elseif" expr "then" NL stmts }
  *        [ "else" NL stmts ]
- *        "end" "if"
+ *        "end" ["if"]
+ *      | "select" expr NL
+ *          { "case" literal {"," literal} NL stmts }
+ *          { "default" NL stmts }
+ *        "end" ["select"]
  *      | "while" expr "do" NL
  *          stmts
  *        "wend"
@@ -825,7 +830,7 @@ static void fix_breaks_and_continues(Parser *parser, w_ptr bdest, w_ptr cdest) {
  * args =  expr { "," expr }
  */
 static int parse_stmt(Parser *parser) {
-    w_ptr a, a2, name;
+    w_ptr a = 0, a2, name;
     W_variable_meta *var;
     destinations breaks, continues;
 
@@ -906,7 +911,7 @@ elseif:
 
             if(accept(parser, TT_END)) {
 
-                if(!expect(parser, TT_IF)) return 0;
+                accept(parser, TT_IF);
                 SET_OPERAND(parser, a, parser->ncode);
 
             } else if(accept(parser, TT_ELSEIF)) {
@@ -914,7 +919,7 @@ elseif:
                 if(nends == MAX_CASES)
                     return w_error("%u: Too many `ELSEIF`s (max %d)", parser->line, MAX_CASES);
 
-                EMIT_RESERVE(parser, I_JMP, ends[nends]); nends++;
+                EMIT_RESERVE(parser, I_JMP, ends[nends++]);
                 SET_OPERAND(parser, a, parser->ncode);
                 if(!parse_expr(parser)) return 0;
                 EMIT_RESERVE(parser, I_JZ, a);
@@ -931,7 +936,7 @@ elseif:
                 SET_OPERAND(parser, a, parser->ncode);
                 if(!parse_stmts(parser)) return 0;
                 if(!expect(parser, TT_END)) return 0;
-                if(!expect(parser, TT_IF)) return 0;
+                accept(parser, TT_IF);
                 SET_OPERAND(parser, a2, parser->ncode);
 
             } else {
@@ -954,31 +959,45 @@ elseif:
         }
 
     } else if(accept(parser, TT_SELECT)) {
+        w_ptr clauses[MAX_CASES], nclauses;
         if(!parse_expr(parser)) return 0; /* (X) */
         if(!expect(parser, TT_NEWLINE)) return 0;
-        a = 0;
         while(accept(parser, TT_CASE)) {
             if(nends == MAX_CASES)
                 return w_error("%u: Too many `CASE`s (max %d)", parser->line, MAX_CASES);
+
             if(a != 0)
                 SET_OPERAND(parser, a, parser->ncode);
-            EMIT(parser, I_DUP);
-            if(!parse_literal(parser)) return 0;
-            EMIT(parser, I_CMPEQ);
-            EMIT_RESERVE(parser, I_JZ, a);
-            EMIT(parser, I_CLR); /* Clear the value pushed at (X) */
+            nclauses = 0;
+            do {
+                 if(nclauses == MAX_CASES)
+                    return w_error("%u: Too many clauses in `CASE` (max %d)", parser->line, MAX_CASES);
+                EMIT(parser, I_DUP);
+                if(!parse_literal(parser)) return 0;
+                EMIT(parser, I_CMPEQ);
+                EMIT_RESERVE(parser, I_JNZ, clauses[nclauses++]);
+            } while(accept(parser, ','));
+            EMIT_RESERVE(parser, I_JMP, a);
+
+            while(nclauses)
+                SET_OPERAND(parser, clauses[--nclauses], parser->ncode);
+
             if(!expect(parser, TT_NEWLINE)) return 0;
+            EMIT(parser, I_CLR); /* Clear the value pushed at (X) */
             if(!parse_stmts(parser)) return 0;
-            EMIT_RESERVE(parser, I_JMP, ends[nends]); nends++;
+            EMIT_RESERVE(parser, I_JMP, ends[nends++]);
         }
         if(a != 0)
             SET_OPERAND(parser, a, parser->ncode);
         EMIT(parser, I_CLR); /* Clear the value pushed at (X) */
+        if(accept(parser, TT_DEFAULT)) {
+            if(!expect(parser, TT_NEWLINE)) return 0;
+            if(!parse_stmts(parser)) return 0;
+        }
         if(!expect(parser, TT_END)) return 0;
-        if(!expect(parser, TT_SELECT)) return 0;
+        accept(parser, TT_SELECT);
         while(nends)
             SET_OPERAND(parser, ends[--nends], parser->ncode);
-
 
     } else if(accept(parser, TT_WHILE)) {
         start_loop(parser, TT_WHILE, &breaks, & continues);
