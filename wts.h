@@ -365,16 +365,18 @@ w_int w_as_number(W_runtime *rt, W_value *val);
  * * `int w_is_string(W_value *val)`
  * * `int w_is_number(W_value *val)`
  * * `int w_is_array(W_value *val)`
+ * * `int w_is_dict(W_value *val)`
  *
  * `w_is_number` returns 1 if the value `val` is a string (`WV_DSTR` or `WV_CSTR`),
- * `w_is_number` returns 1 if `val` is a number (`WV_NUM`) and `w_is_array` returns
- * 1 if `val` is an array (`WV_ARR`).
+ * `w_is_number` returns 1 if `val` is a number (`WV_NUM`), `w_is_array` returns
+ * 1 if it is an array (`WV_ARR`) and `w_is_dict` returns 1 if it is a dictionary.
  *
  * All of them return 0 if the value is not the specific type.
  */
 int w_is_string(W_value *val);
 int w_is_number(W_value *val);
 int w_is_array(W_value *val);
+int w_is_dict(W_value *val);
 
 /**
  * ### Setting the return value

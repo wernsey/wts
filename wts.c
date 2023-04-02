@@ -4,6 +4,34 @@ WTS - What The Script!?
 
 */
 
+/*
+TODOs and Ideas
+
+ [ ] I'm implementing procedures through the "PROC" statement. Should local variables be
+     stored in a dict or individually on the stack? I haven't decided.
+ [ ] A *YIELD* mechanism for cooperative multitasking
+     * It should take the form of a `w_yield()` function in the API, that puts the
+       interpreter in a YIELDED state.
+     * There should be a `YIELD` built-in function that scripts can use.
+     * There should be a `w_resume()` API function to get the yielded interpreter out
+       of the YIELDED state.
+ [ ] You should be able to tell the interpreter to *YIELD* after a certain number of,
+     instructions for precisely the case where a haywire script goes into an infinite loop.
+ [ ] QBasic allows `DO..LOOP` statments to be infinite loops - Maybe I should do it too.
+ [ ] QBasic-style [SELECT CASE](https://en.wikibooks.org/wiki/QBasic/Flow_Control#SELECT_CASE)
+     statements. Should be easy to implement.
+ [x] The `DICT()` and `DNEXT()` built in functions aren't really useful anymore, so maybe I
+     should remove them.
+ [ ] I do think the `DIM()` function is useful though. Should I perhaps have a `REDIM()` function?
+ [ ] I'm not convinced I need `END IF` - it could be replaced by simply `END`.
+ [ ] Likewise, do we need `WEND` on while-loops and `NEXT` on for-loops? They can also be `END`s
+ [ ] I wonder how difficult it could be to turn into an [Actually Portable Executable][ape].
+     See also [cosmopolitan][]
+
+[ape]: https://justine.lol/ape.html
+[cosmopolitan]: https://github.com/jart/cosmopolitan
+*/
+
 #ifdef _MSC_VER
 #  define _CRT_SECURE_NO_WARNINGS
 #endif
@@ -975,7 +1003,7 @@ elseif:
         parser->continues = continues.prev;
 
     } else if(accept(parser, TT_FOR)) {
-        w_ptr end, step, cond, body1, body2, comp;
+        w_ptr end, step, cond, body1, body2, comp, brk;
         breaks.type = TT_FOR;
         continues.type = TT_FOR;
         breaks.n = 0;
@@ -1039,6 +1067,7 @@ elseif:
             EMIT_PTR(parser, I_JMP, step);
 
             SET_OPERAND(parser, end, parser->ncode);
+            brk = parser->ncode;
 
         } else if(accept(parser, TT_IN)) {
 
@@ -1065,14 +1094,14 @@ elseif:
             EMIT_PTR(parser, I_JMP, body1);
 
             SET_OPERAND(parser, end, parser->ncode);
-
+            brk = parser->ncode;
             EMIT(parser, I_CLR); /* Clear the array/dict pushed at (1) */
 
         } else {
             return w_error("%u: bad FOR loop", parser->line);
         }
 
-        fix_breaks_and_continues(parser, parser->ncode, step);
+        fix_breaks_and_continues(parser, brk, step);
         parser->breaks = breaks.prev;
         parser->continues = continues.prev;
     } else if(accept(parser, TT_BREAK)) {
@@ -2579,7 +2608,7 @@ static int run(W_runtime *rt, w_ptr pc) {
 
     w_ptr done = 0;
 
-    w_uint ctr = 0;
+    w_uint ctr = 0, start_sp = rt->sp;
 
     HeapArray *array;
     w_int index;
@@ -2942,6 +2971,7 @@ static int run(W_runtime *rt, w_ptr pc) {
                 return w_error("%u: unknown instruction %02X", find_line(rt, pc), opcode);
         }
     }
+    assert(rt->sp == start_sp);
     return 1;
 }
 
@@ -3200,6 +3230,10 @@ int w_is_array(W_value *val) {
     return val->type == WV_ARR;
 }
 
+int w_is_dict(W_value *val) {
+    return val->type == WV_DICT;
+}
+
 int w_return_val(W_runtime *rt, W_value *val) {
     rt->variables[0] = *val;
     return 1;
@@ -3255,61 +3289,6 @@ static int bif_dim(W_runtime *rt, int argc, W_value *argv) {
     if(!rt->variables[0].v.ap)
         return 0;
     rt->variables[0].type = WV_ARR;
-    return 1;
-}
-
-/**
- * `DICT([n])`
- * :   Returns an empty dictionary object with capacity for
- *     at least `n` (default 8) entries.
- */
-static int bif_dict(W_runtime *rt, int argc, W_value *argv) {
-    int icapacity = 8;
-    if(argc > 0) {
-        int acapacity = w_as_number(rt, &argv[0]);
-        while(icapacity < acapacity)
-            icapacity <<= 1;
-        /*
-        You can actually check if acapacity is a power of 2:
-        `v && !(v & (v - 1))`
-        but I've decided this way is more user-friendly
-        */
-    }
-    if(icapacity > MAX_DICT)
-        return w_error("%u: Dictionaries are limited to %d elements", w_current_line(rt), MAX_DICT);
-    rt->variables[0].v.ap = dict(rt, icapacity);
-    if(!rt->variables[0].v.ap)
-        return 0;
-    rt->variables[0].type = WV_DICT;
-    return 1;
-}
-
-/**
- * `DNEXT(dict, key)`
- * :   Finds the key following `key` in the dictionary `dict`.
- *     Returns "" if `key` is the last one in the dictionary.
- */
-static int bif_next(W_runtime *rt, int argc, W_value *argv) {
-    W_value *val;
-    HeapDict *dict;
-    if(argc < 1)
-        return w_error("%u: DNEXT() expects two arguments", w_current_line(rt));
-
-    if(argv[0].type != WV_DICT)
-        return w_error("%u: DNEXT() expects a dictionary as its first arg", w_current_line(rt));
-
-    dict = REAL_ADDR(rt->ram, argv[0].v.ap);
-
-    if(argc > 1)
-        val = dict_next(rt, dict, w_as_string(rt, &argv[1]));
-    else
-        val = dict_next(rt, dict, NULL);
-
-    if(!val)
-        return w_return_string(rt, "");
-
-    rt->variables[0] = *val;
-
     return 1;
 }
 
@@ -3451,7 +3430,7 @@ static int bif_rnd(W_runtime *rt, int argc, W_value *argv) {
 }
 
 #if 0
-/**
+/* * Under Construction... I need to rethink how subroutines work with the new syntax *
  * `CALL(subroutine, [mustExist=1])`
  * :   Calls a subroutine named `subroutine`.
  *
@@ -3557,8 +3536,12 @@ static int bif_num(W_runtime *rt, int argc, W_value *argv) {
 /**
  * ## String Functions
  *
- * `LEN(s)`
- * :   Returns the length of string `s`.
+ * `LEN(o)`
+ * :   Returns the length of the object `o`.
+ *
+ *     If `o` is an array or dictionary it returns the number of items.
+ *     Otherwise it treats `o` as a string, it returns the number of
+ *     characters.
  */
 static int bif_len(W_runtime *rt, int argc, W_value *argv) {
 #if W_REENTRANT
@@ -3566,9 +3549,20 @@ static int bif_len(W_runtime *rt, int argc, W_value *argv) {
 #endif
     const char *s;
     if(argc < 1)
-        return w_error("%u: LEN() expects a string", w_current_line(rt));
-    s = w_as_string_cvrt(rt, &argv[0], buffer1, sizeof(buffer1));
-    return w_return_number(rt, strlen(s));
+        return w_error("%u: LEN() expects an argument", w_current_line(rt));
+    /* I'd have preferred it if you didn't need to know anything about the
+    internals of the interpreter to be able to implement these built-in
+    functions, but I don't have a nice API for manipulating arrays/dicts (yet). */
+    if(w_is_array(&argv[0])) {
+        HeapArray *array = REAL_ADDR(rt->ram, argv[0].v.ap);
+        return w_return_number(rt, array->dim);
+    } else if(w_is_dict(&argv[0])) {
+        HeapDict *dic = REAL_ADDR(rt->ram, argv[0].v.ap);
+        return w_return_number(rt, dic->fill);
+    } else {
+        s = w_as_string_cvrt(rt, &argv[0], buffer1, sizeof(buffer1));
+        return w_return_number(rt, strlen(s));
+    }
 }
 
 /**
@@ -4148,8 +4142,6 @@ static int bif_vget(W_runtime *rt, int argc, W_value *argv) {
 void w_init_stdlib() {
     w_add_function("ERROR", bif_error);
     w_add_function("DIM", bif_dim);
-    w_add_function("DICT", bif_dict);
-    w_add_function("DNEXT", bif_next);
     w_add_function("PRINT", bif_print);
     w_add_function("INPUT", bif_input);
     w_add_function("MIN", bif_min);
