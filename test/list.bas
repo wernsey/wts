@@ -17,19 +17,15 @@ print '"  A; ; B ;;C  " => ', llen("  A; ; B ;;C  "), " (expect 5)"
 print '"  A; ; B ;;C D" => ', llen("  A; ; B ;;C D"), " (expect 5)"
 print '"a; ;b" => ', llen('a; ;b'), " (expect 3)"
 
-
-
 list = "  A; ; B ;;C D; e"
 count = llen(list)
 
 print "List is '", list, "'"
 print "Count is ", count
-n = 1
-loop:
+for n = 1 to count
 	print "lget(list,", n ,") is '", lget(list, n), "'"
-	n = n + 1
-	if n <= count then goto loop
-	
+next
+
 print "list(0) is '", lget(list, 0), "'"
 print "list(-1) is '", lget(list, -1), "'"
 print "list(10) is '", lget(list, 10), "'"

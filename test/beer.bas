@@ -5,12 +5,12 @@ a = "some string"
 
 b = 99
 
-loop:
+do
 	print b & " bottles of beer on the wall. " & b & " bottles of beer. Take one down, pass it around, " & (b-1) & " bottles of beer on the wall"
 	#print a
 	b = b - 1
-	if b > 1 then goto loop
-	
+loop until b = 1
+
 print "one bottle of beer on the wall. One bottle of beer. Take one down, pass it around, no more bottles of beer on the wall"
 
 print "No more bottles of beer on the wall, no more bottles of beer."

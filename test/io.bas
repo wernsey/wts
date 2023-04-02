@@ -11,13 +11,10 @@ CLOSE ofile
 ifile = OPEN(filename, 'input')
 print "Opened input file as", ifile
 
-i = 2
-loop:
+for i = 1 to 2
 	READ ifile, @name, @strength, @gold, @weapon
 	print "Got creature:", name, strength, weapon, gold
-	i = i - 1
-	if i > 0 then goto loop	
-
+next
 CLOSE ifile
 
 print "fin."
