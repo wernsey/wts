@@ -4,29 +4,33 @@ WTS - What The Script!?
 
 */
 
-/*
-TODOs and Ideas
-
- [ ] I'm implementing procedures through the "PROC" statement. Should local variables be
-     stored in a dict or individually on the stack? I haven't decided.
- [ ] A *YIELD* mechanism for cooperative multitasking
-     * It should take the form of a `w_yield()` function in the API, that puts the
-       interpreter in a YIELDED state.
-     * There should be a `YIELD` built-in function that scripts can use.
-     * There should be a `w_resume()` API function to get the yielded interpreter out
-       of the YIELDED state.
- [ ] You should be able to tell the interpreter to *YIELD* after a certain number of,
-     instructions for precisely the case where a haywire script goes into an infinite loop.
- [x] QBasic allows `DO..LOOP` statments to be infinite loops - Maybe I should do it too.
- [ ] QBasic-style [SELECT CASE](https://en.wikibooks.org/wiki/QBasic/Flow_Control#SELECT_CASE)
-     statements. Should be easy to implement.
- [ ] Should I perhaps have a `REDIM()` function?
- [ ] I wonder how difficult it could be to turn into an [Actually Portable Executable][ape].
-     See also [cosmopolitan][]
-
-[ape]: https://justine.lol/ape.html
-[cosmopolitan]: https://github.com/jart/cosmopolitan
-*/
+/**
+ * # TODOs and Ideas
+ *
+ *  [ ] I'm implementing procedures through the "PROC" statement. Should local variables be
+ *      stored in a dict or individually on the stack? I haven't decided.
+ *  [ ] A *YIELD* mechanism for cooperative multitasking
+ *      * It should take the form of a `w_yield()` function in the API, that puts the
+ *        interpreter in a YIELDED state.
+ *      * There should be a `YIELD` built-in function that scripts can use.
+ *      * There should be a `w_resume()` API function to get the yielded interpreter out
+ *        of the YIELDED state.
+ *  [ ] You should be able to tell the interpreter to *YIELD* after a certain number of
+ *      instructions for the case where a haywire script goes into an infinite loop.
+ *  [x] QBasic allows `DO..LOOP` statments to be infinite loops - Maybe I should do it too.
+ *  [x] QBasic-style [SELECT CASE](https://en.wikibooks.org/wiki/QBasic/Flow_Control#SELECT_CASE)
+ *      statements. ~~Should be easy to implement~~.
+ *      * Ugh, I implemented it, and it turns out that `BREAK` and `CONTINUE` statements
+ *        inside the `CASE` clauses really messes up the stack.
+ *      [ ] For now I just disallow `BREAK` and `CONTINUE` statements
+ *        inside the `CASE` clauses, but I'd really like to fix that.
+ *  [ ] Should I perhaps have a `REDIM()` function?
+ *  [ ] I wonder how difficult it could be to turn into an [Actually Portable Executable][ape].
+ *      See also [cosmopolitan][]
+ *
+ * [ape]: https://justine.lol/ape.html
+ * [cosmopolitan]: https://github.com/jart/cosmopolitan
+ */
 
 #ifdef _MSC_VER
 #  define _CRT_SECURE_NO_WARNINGS
@@ -82,6 +86,10 @@ That is, the total number of functions that can be registered through `w_add_fun
 
 /* Maximum number of elements in a dictionary. */
 #define MAX_DICT    128
+
+/* Max number of CASE clauses in a SELECT statement.
+Also the max number of ELSEIFs in a IF statement */
+#define MAX_CASES 32
 
 /* Operators recognised by the lexer */
 #define OPERATORS "+-*/&()[]=<>,;:@{}"
@@ -209,6 +217,7 @@ enum TokenType {
     TT_AND, TT_OR, TT_NOT,
     TT_MOD,
     TT_NEQ, TT_LE, TT_GE,
+    TT_SELECT = 'A', TT_CASE,
 };
 
 static struct Keyword {
@@ -218,6 +227,7 @@ static struct Keyword {
     /* N.B. This list needs to stay sorted for the bsearch to work */
     {"AND", TT_AND},
     {"BREAK", TT_BREAK},
+    {"CASE", TT_CASE},
     {"CONTINUE", TT_CONTINUE},
     {"DO", TT_DO},
     {"DOWNTO", TT_DOWNTO},
@@ -234,6 +244,7 @@ static struct Keyword {
     {"OR", TT_OR},
     {"PROC", TT_PROC},
     {"RETURN", TT_RETURN},
+    {"SELECT", TT_SELECT},
     {"STEP", TT_STEP},
     {"THEN", TT_THEN},
     {"TO", TT_TO},
@@ -697,6 +708,7 @@ static int is_stmt(Parser *parser) {
         case TT_FUNCTION:
         case TT_RETURN:
         case TT_IF:
+        case TT_SELECT:
         case TT_WHILE:
         case TT_DO:
         case TT_FOR:
@@ -720,7 +732,7 @@ static int parse_term(Parser *parser);
 static int parse_factor(Parser *parser);
 static int parse_unary(Parser *parser);
 static int parse_value(Parser *parser);
-static int parse_atom(Parser *parser);
+static int parse_literal(Parser *parser);
 
 /**
  * # Syntax
@@ -768,6 +780,17 @@ static int parse_stmts(Parser *parser) {
     }
 }
 
+static void start_loop(Parser *parser, w_uint type, destinations *breaks, destinations *continues) {
+    breaks->type = type;
+    continues->type = type;
+    breaks->n = 0;
+    continues->n = 0;
+    breaks->prev = parser->breaks;
+    continues->prev = parser->continues;
+    parser->breaks = breaks;
+    parser->continues = continues;
+}
+
 static void fix_breaks_and_continues(Parser *parser, w_ptr bdest, w_ptr cdest) {
     int i;
     for(i = 0; i < parser->breaks->n; i++) {
@@ -776,6 +799,8 @@ static void fix_breaks_and_continues(Parser *parser, w_ptr bdest, w_ptr cdest) {
     for(i = 0; i < parser->continues->n; i++) {
         SET_OPERAND(parser, parser->continues->addr[i], cdest);
     }
+    parser->breaks = parser->breaks->prev;
+    parser->continues = parser->continues->prev;
 }
 
 /**
@@ -810,6 +835,9 @@ static int parse_stmt(Parser *parser) {
     w_ptr a, a2, name;
     W_variable_meta *var;
     destinations breaks, continues;
+
+    w_ptr ends[MAX_CASES], nends = 0;
+
     if(accept(parser, TT_ID)) {
 
         name = intern_string(parser, parser->lexeme, parser->len);
@@ -873,8 +901,6 @@ noargs:
         }
         EMIT(parser, I_RET);
     } else if(accept(parser, TT_IF)) {
-#define MAX_ELSEIFS 16
-        w_ptr ends[MAX_ELSEIFS], nends = 0;
         if(!parse_expr(parser)) return 0;
 
         EMIT_RESERVE(parser, I_JZ, a);
@@ -892,8 +918,8 @@ elseif:
 
             } else if(accept(parser, TT_ELSEIF)) {
 
-                if(nends == MAX_ELSEIFS)
-                    return w_error("%u: Too many `ELSEIF`s", parser->line);
+                if(nends == MAX_CASES)
+                    return w_error("%u: Too many `ELSEIF`s (max %d)", parser->line, MAX_CASES);
 
                 EMIT_RESERVE(parser, I_JMP, ends[nends]); nends++;
                 SET_OPERAND(parser, a, parser->ncode);
@@ -934,15 +960,49 @@ elseif:
             }
         }
 
+    } else if(accept(parser, TT_SELECT)) {
+        /* TODO: You can't `BREAK` or `CONTINUE` a loop from within
+        a CASE block because it would skip the CLR instruction
+        emitted at the end.
+        At first I thought I could just count how many times something
+        extra has been pushed on the stack and then emit extra CLR
+        instructions before the JMP in a break/continue is emitted,
+        but it becomes a bit complicated.
+        For now I just disallow BREAKs and CONTINUEs in a CASE block
+        by setting parser->breaks|continues to NULL */
+        destinations *ob = parser->breaks, *oc = parser->continues;
+        parser->breaks = NULL;
+        parser->continues = NULL;
+
+        if(!parse_expr(parser)) return 0; /* (X) */
+        if(!expect(parser, TT_NEWLINE)) return 0;
+        a = 0;
+        while(accept(parser, TT_CASE)) {
+            if(nends == MAX_CASES)
+                return w_error("%u: Too many `CASE`s (max %d)", parser->line, MAX_CASES);
+            if(a != 0)
+                SET_OPERAND(parser, a, parser->ncode);
+            EMIT(parser, I_DUP);
+            if(!parse_literal(parser)) return 0;
+            EMIT(parser, I_CMPEQ);
+            EMIT_RESERVE(parser, I_JZ, a);
+            if(!expect(parser, TT_NEWLINE)) return 0;
+            if(!parse_stmts(parser)) return 0;
+            EMIT_RESERVE(parser, I_JMP, ends[nends]); nends++;
+        }
+        if(a != 0)
+            SET_OPERAND(parser, a, parser->ncode);
+        if(!expect(parser, TT_END)) return 0;
+        if(!expect(parser, TT_SELECT)) return 0;
+        while(nends)
+            SET_OPERAND(parser, ends[--nends], parser->ncode);
+        EMIT(parser, I_CLR); /* Clear the value pushed at (X) */
+
+        parser->breaks = ob;
+        parser->continues = oc;
+
     } else if(accept(parser, TT_WHILE)) {
-        breaks.type = TT_WHILE;
-        continues.type = TT_WHILE;
-        breaks.n = 0;
-        continues.n = 0;
-        breaks.prev = parser->breaks;
-        continues.prev = parser->continues;
-        parser->breaks = &breaks;
-        parser->continues = &continues;
+        start_loop(parser, TT_WHILE, &breaks, & continues);
 
         a = parser->ncode;
         if(!parse_expr(parser)) return 0;
@@ -961,19 +1021,10 @@ elseif:
         SET_OPERAND(parser, a2, parser->ncode);
 
         fix_breaks_and_continues(parser, parser->ncode, a);
-        parser->breaks = breaks.prev;
-        parser->continues = continues.prev;
 
     } else if(accept(parser, TT_DO)) {
         w_ptr c;
-        breaks.type = TT_DO;
-        continues.type = TT_DO;
-        breaks.n = 0;
-        continues.n = 0;
-        breaks.prev = parser->breaks;
-        continues.prev = parser->continues;
-        parser->breaks = &breaks;
-        parser->continues = &continues;
+        start_loop(parser, TT_DO, &breaks, & continues);
 
         a = parser->ncode;
         if(!parse_stmts(parser)) return 0;
@@ -992,19 +1043,10 @@ elseif:
         }
 
         fix_breaks_and_continues(parser, parser->ncode, c);
-        parser->breaks = breaks.prev;
-        parser->continues = continues.prev;
 
     } else if(accept(parser, TT_FOR)) {
         w_ptr end, step, cond, body1, body2, comp, brk;
-        breaks.type = TT_FOR;
-        continues.type = TT_FOR;
-        breaks.n = 0;
-        continues.n = 0;
-        breaks.prev = parser->breaks;
-        continues.prev = parser->continues;
-        parser->breaks = &breaks;
-        parser->continues = &continues;
+        start_loop(parser, TT_FOR, &breaks, & continues);
 
         if(!expect(parser, TT_ID))return 0;
         name = intern_string(parser, parser->lexeme, parser->len);
@@ -1095,8 +1137,6 @@ elseif:
         }
 
         fix_breaks_and_continues(parser, brk, step);
-        parser->breaks = breaks.prev;
-        parser->continues = continues.prev;
     } else if(accept(parser, TT_BREAK)) {
         if(!parser->breaks)
             return w_error("%u: Can't break here", parser->line);
@@ -1244,11 +1284,11 @@ static int parse_unary(Parser *parser) {
 }
 
 /**
- * value = "@" ID
+ * value = ID { "[" expr "]" }
  *      | "(" expr ")"
  *      | FUNCTION "(" [args] ")"
  *      | dictionary
- *      | atom
+ *      | literal
  *
  * dictionary = "{" [ [NL] key ":" expr { "," [NL] key ":" expr} [","] ] "}"
  *
@@ -1256,14 +1296,22 @@ static int parse_unary(Parser *parser) {
  */
 static int parse_value(Parser *parser) {
     w_ptr a;
-    if(accept(parser, '@')) {
-        /* TODO: The '@' will only work with global variables.
-        I might have to rethink it when I add local variables. */
-        if(!accept(parser, TT_ID))
-            return w_error("%u: Identifier expected after @", parser->line);
-        a = intern_string(parser, parser->lexeme, parser->len);
-        if(a == EMIT_ERROR) return 0;
-        EMIT_PTR(parser, I_PUSHS, a);
+    if(accept(parser, TT_ID)) {
+        W_variable_meta *var;
+        a = get_variable(parser, parser->lexeme);
+        if(!a) return 0;
+        var = REAL_ADDR(parser->meta, a);
+        EMIT_PTR(parser, I_PUSHV, var->index);
+        if(peek(parser, '[')) {
+            while(accept(parser, '[')) {
+                if(!parse_expr(parser)) return 0;
+                if(!expect(parser, ']')) return 0;
+                EMIT(parser, I_AGET);
+            }
+        } else if(accept(parser, '(')) {
+            char *name = REAL_ADDR(parser->meta, var->name + sizeof(struct W_string_head));
+            return w_error("%u: call to undefined function `%s`", parser->line, name);
+        }
     } else if(accept(parser, '(')) {
         if(!parse_expr(parser)) return 0;
         return expect(parser, ')');
@@ -1333,16 +1381,16 @@ static int parse_value(Parser *parser) {
         while(size < elems * 4 / 3) size <<= 1;
         *((w_ptr *)(parser->code + pos)) = size;
     } else
-        return parse_atom(parser);
+        return parse_literal(parser);
     return 1;
 }
 
 /**
- * atom = INT
- *      | STRING
- *      | ID { "[" expr "]" }
+ * literal = INT
+ *         | STRING
+ *         | "@" ID
  */
-static int parse_atom(Parser *parser) {
+static int parse_literal(Parser *parser) {
     w_ptr a;
     if(accept(parser, TT_INT)) {
         w_int value = atoi(parser->lexeme);
@@ -1351,22 +1399,14 @@ static int parse_atom(Parser *parser) {
         a = intern_string(parser, parser->lexeme, parser->len);
         if(a == EMIT_ERROR) return 0;
         EMIT_PTR(parser, I_PUSHS, a);
-    } else if(accept(parser, TT_ID)) {
-        W_variable_meta *var;
-        a = get_variable(parser, parser->lexeme);
-        if(!a) return 0;
-        var = REAL_ADDR(parser->meta, a);
-        EMIT_PTR(parser, I_PUSHV, var->index);
-        if(peek(parser, '[')) {
-            while(accept(parser, '[')) {
-                if(!parse_expr(parser)) return 0;
-                if(!expect(parser, ']')) return 0;
-                EMIT(parser, I_AGET);
-            }
-        } else if(accept(parser, '(')) {
-            char *name = REAL_ADDR(parser->meta, var->name + sizeof(struct W_string_head));
-            return w_error("%u: call to undefined function `%s`", parser->line, name);
-        }
+    } else if(accept(parser, '@')) {
+        /* TODO: The '@' will only work with global variables.
+        I might have to rethink it when I add local variables. */
+        if(!accept(parser, TT_ID))
+            return w_error("%u: Identifier expected after @", parser->line);
+        a = intern_string(parser, parser->lexeme, parser->len);
+        if(a == EMIT_ERROR) return 0;
+        EMIT_PTR(parser, I_PUSHS, a);
     } else
         return w_error("%u: expression expected", parser->line);
     return 1;
