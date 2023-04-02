@@ -17,15 +17,7 @@ WTS - What The Script!?
  *        of the YIELDED state.
  *  [ ] You should be able to tell the interpreter to *YIELD* after a certain number of
  *      instructions for the case where a haywire script goes into an infinite loop.
- *  [x] QBasic allows `DO..LOOP` statments to be infinite loops - Maybe I should do it too.
- *  [x] QBasic-style [SELECT CASE](https://en.wikibooks.org/wiki/QBasic/Flow_Control#SELECT_CASE)
- *      statements. ~~Should be easy to implement~~.
- *      * Ugh, I implemented it, and it turns out that `BREAK` and `CONTINUE` statements
- *        inside the `CASE` clauses really messes up the stack.
- *      [x] For now I just disallow `BREAK` and `CONTINUE` statements
- *        inside the `CASE` clauses, but I'd really like to fix that.
- *        * The fix turned out to be a simple as putting `CLR` instructions in the right places.
- *  [ ] Should I perhaps have a `REDIM()` function?
+ *  [x] Should I perhaps have a `REDIM()` function?
  *  [ ] I wonder how difficult it could be to turn into an [Actually Portable Executable][ape].
  *      See also [cosmopolitan][]
  *
@@ -3313,6 +3305,42 @@ static int bif_dim(W_runtime *rt, int argc, W_value *argv) {
 }
 
 /**
+ * `REDIM(A, n)`
+ * :   Returns a copy of the array `A` resized to `n` elements.
+ *
+ *     If `n` is greater than the number of elements in `A` then
+ *     the extra elements is set to 0. If `n` is smaller than the
+ *     number of elements in `A` then only the first `n` elements
+ *     are kept.
+ *
+ *     So to resize an array you'd use `A = REDIM(A, newsize)`
+ */
+static int bif_redim(W_runtime *rt, int argc, W_value *argv) {
+    HeapArray *arrayIn, *arrayOut;
+    int n;
+    if(argc != 2)
+        return w_error("%u: REDIM() expects two arguments", w_current_line(rt));
+    if(!w_is_array(&argv[0]))
+        return w_error("%u: REDIM() expects an array as its first arg", w_current_line(rt));
+    n = w_as_number(rt, &argv[1]);
+    if(n <= 0)
+        return w_error("%u: Invalid new size in REDIM()", w_current_line(rt));
+
+    rt->variables[0].v.ap = dim(rt, n);
+    if(!rt->variables[0].v.ap)
+        return 0;
+    rt->variables[0].type = WV_ARR;
+
+    arrayIn = REAL_ADDR(rt->ram, argv[0].v.ap);
+    arrayOut = REAL_ADDR(rt->ram, rt->variables[0].v.ap);
+
+    if(n > arrayIn->dim) n = arrayIn->dim;
+    memcpy(arrayOut->values, arrayIn->values, n * sizeof arrayIn->values[0]);
+
+    return 1;
+}
+
+/**
  * `PRINT(v1,v2,v3,...)`
  * :   Prints the values `v1`, `v2`, `v3`, etc. to the terminal.
  */
@@ -4162,6 +4190,7 @@ static int bif_vget(W_runtime *rt, int argc, W_value *argv) {
 void w_init_stdlib() {
     w_add_function("ERROR", bif_error);
     w_add_function("DIM", bif_dim);
+    w_add_function("REDIM", bif_redim);
     w_add_function("PRINT", bif_print);
     w_add_function("INPUT", bif_input);
     w_add_function("MIN", bif_min);
