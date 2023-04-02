@@ -22,8 +22,9 @@ WTS - What The Script!?
  *      statements. ~~Should be easy to implement~~.
  *      * Ugh, I implemented it, and it turns out that `BREAK` and `CONTINUE` statements
  *        inside the `CASE` clauses really messes up the stack.
- *      [ ] For now I just disallow `BREAK` and `CONTINUE` statements
+ *      [x] For now I just disallow `BREAK` and `CONTINUE` statements
  *        inside the `CASE` clauses, but I'd really like to fix that.
+ *        * The fix turned out to be a simple as putting `CLR` instructions in the right places.
  *  [ ] Should I perhaps have a `REDIM()` function?
  *  [ ] I wonder how difficult it could be to turn into an [Actually Portable Executable][ape].
  *      See also [cosmopolitan][]
@@ -961,19 +962,6 @@ elseif:
         }
 
     } else if(accept(parser, TT_SELECT)) {
-        /* TODO: You can't `BREAK` or `CONTINUE` a loop from within
-        a CASE block because it would skip the CLR instruction
-        emitted at the end.
-        At first I thought I could just count how many times something
-        extra has been pushed on the stack and then emit extra CLR
-        instructions before the JMP in a break/continue is emitted,
-        but it becomes a bit complicated.
-        For now I just disallow BREAKs and CONTINUEs in a CASE block
-        by setting parser->breaks|continues to NULL */
-        destinations *ob = parser->breaks, *oc = parser->continues;
-        parser->breaks = NULL;
-        parser->continues = NULL;
-
         if(!parse_expr(parser)) return 0; /* (X) */
         if(!expect(parser, TT_NEWLINE)) return 0;
         a = 0;
@@ -986,20 +974,19 @@ elseif:
             if(!parse_literal(parser)) return 0;
             EMIT(parser, I_CMPEQ);
             EMIT_RESERVE(parser, I_JZ, a);
+            EMIT(parser, I_CLR); /* Clear the value pushed at (X) */
             if(!expect(parser, TT_NEWLINE)) return 0;
             if(!parse_stmts(parser)) return 0;
             EMIT_RESERVE(parser, I_JMP, ends[nends]); nends++;
         }
         if(a != 0)
             SET_OPERAND(parser, a, parser->ncode);
+        EMIT(parser, I_CLR); /* Clear the value pushed at (X) */
         if(!expect(parser, TT_END)) return 0;
         if(!expect(parser, TT_SELECT)) return 0;
         while(nends)
             SET_OPERAND(parser, ends[--nends], parser->ncode);
-        EMIT(parser, I_CLR); /* Clear the value pushed at (X) */
 
-        parser->breaks = ob;
-        parser->continues = oc;
 
     } else if(accept(parser, TT_WHILE)) {
         start_loop(parser, TT_WHILE, &breaks, & continues);

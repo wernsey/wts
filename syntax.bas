@@ -96,4 +96,22 @@ NEXT
 PRINT "Simple form:"
 FOR K IN A PRINT K, A[K]
 
+PRINT "`SELECT` statement (type 'exit' to quit):"
+DO
+SELECT INPUT()
+    CASE 1
+        PRINT "Option 1"
+    CASE 2
+        PRINT "Option 2"
+    CASE 3
+        PRINT "Option 3"
+    CASE "foo"
+        PRINT "bar"
+    CASE "bar"
+        PRINT "foo"
+    CASE "exit"
+        BREAK
+END SELECT
+LOOP
+
 PRINT "fin"
