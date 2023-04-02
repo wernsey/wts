@@ -17,14 +17,10 @@ TODOs and Ideas
        of the YIELDED state.
  [ ] You should be able to tell the interpreter to *YIELD* after a certain number of,
      instructions for precisely the case where a haywire script goes into an infinite loop.
- [ ] QBasic allows `DO..LOOP` statments to be infinite loops - Maybe I should do it too.
+ [x] QBasic allows `DO..LOOP` statments to be infinite loops - Maybe I should do it too.
  [ ] QBasic-style [SELECT CASE](https://en.wikibooks.org/wiki/QBasic/Flow_Control#SELECT_CASE)
      statements. Should be easy to implement.
- [x] The `DICT()` and `DNEXT()` built in functions aren't really useful anymore, so maybe I
-     should remove them.
- [ ] I do think the `DIM()` function is useful though. Should I perhaps have a `REDIM()` function?
- [ ] I'm not convinced I need `END IF` - it could be replaced by simply `END`.
- [ ] Likewise, do we need `WEND` on while-loops and `NEXT` on for-loops? They can also be `END`s
+ [ ] Should I perhaps have a `REDIM()` function?
  [ ] I wonder how difficult it could be to turn into an [Actually Portable Executable][ape].
      See also [cosmopolitan][]
 
@@ -796,7 +792,7 @@ static void fix_breaks_and_continues(Parser *parser, w_ptr bdest, w_ptr cdest) {
  *        "wend"
  *      | "do" NL
  *          stmts
- *        "loop" ("until" | "while") expr
+ *        "loop" [("until" | "while") expr]
  *      | "for" ID "=" expr ("to" | "downto") expr ["step" expr] NL
  *          stmts
  *        "next"
@@ -992,10 +988,7 @@ elseif:
             if(!parse_expr(parser)) return 0;
             EMIT_PTR(parser, I_JZ, a);
         } else {
-            /* Let me just make a note here that QBasic doesn't actually
-            require the WHILE/UNTIL part; If you leave them out it will
-            be an infinite loop. */
-            return w_error("%u: LOOP WHILE/UNTIL expected", parser->line);
+            EMIT_PTR(parser, I_JMP, a);
         }
 
         fix_breaks_and_continues(parser, parser->ncode, c);
