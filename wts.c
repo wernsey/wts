@@ -7,6 +7,13 @@ WTS - What The Script!?
 /**
  * # TODOs and Ideas
  *
+ *  [ ] Now that the call stack is sorted, actually implement function args and
+ *      local variables.
+ *  [ ] The `PUSHFP` and `RSRV` instructions can be combined, since they're always used
+ *      together, and only `RSRV` takes an operand.
+ *      * I suggest `ENTRY` as the name.
+ *      * Then rename `PUSHBP` to `SAVEBP` because it's a bit different from the other
+ *        PUSH instructions.
  *  [ ] I'm implementing procedures through the "PROC" statement. Should local variables be
  *      stored in a dict or individually on the stack? I haven't decided.
  *  [ ] A *YIELD* mechanism for cooperative multitasking
@@ -259,6 +266,7 @@ typedef enum {
     I_PUSHV, /* Push Variable */
     I_POPV, /* Pop Variable */
     I_JMP, I_JZ, I_JNZ,
+    I_PUSHBP, I_PUSHFP, I_RSRV,
     I_CALL, I_CALLX, /* CALL for internal procs, CALLX for external procs */
     I_RET,
     I_ADD, I_SUB, I_MUL, I_DIV, I_MOD, I_CAT,
@@ -750,7 +758,7 @@ static int parse_program(Parser *parser) {
         else if(is_stmt(parser)) {
             if(!parse_stmts(parser)) return 0;
         } else if(accept(parser, TT_PROC)) {
-            w_ptr name, end;
+            w_ptr name, end, rsrv;
             EMIT_RESERVE(parser, I_JMP, end);
             if(!expect(parser, TT_ID)) return 0;
             name = intern_string(parser, parser->lexeme, parser->len);
@@ -758,6 +766,8 @@ static int parse_program(Parser *parser) {
             set_proc(parser, name, parser->ncode);
 
             /* TODO: Procedure parameters */
+            EMIT(parser, I_PUSHFP);
+            EMIT_RESERVE(parser, I_RSRV, rsrv); /* TODO: Maybe PUSHFP and RSRV can be combined?  */
 
             if(!expect(parser, TT_NEWLINE)) return 0;
             parser->in_proc = 1;
@@ -773,12 +783,11 @@ static int parse_program(Parser *parser) {
             EMIT(parser, I_RET);
 
             SET_OPERAND(parser, end, parser->ncode);
+            SET_OPERAND(parser, rsrv, 7); /* FIXME: How many local variables?? */
         } else {
             return w_error("%u: statement or procedure expected (%d)", parser->line, parser->token);
         }
     }
-
-    /*  */
     return 1;
 }
 
@@ -884,8 +893,9 @@ static int parse_stmt(Parser *parser) {
             if(!parse_expr(parser)) return 0;
             EMIT_PTR(parser, I_POPV, var->index);
         } else {
-
             w_uint nargs = 0, opcode = I_CALL;
+
+            EMIT(parser, I_PUSHBP);
             if(!peek(parser, TT_NEWLINE) && !peek(parser, TT_EOF)) {
                 /* You don't need parens around the args in
                 statement level function calls */
@@ -906,10 +916,7 @@ static int parse_stmt(Parser *parser) {
             }
             assert(nargs < 256);
 
-            if(nargs > 0) /* Coming soon */
-                return w_error("%u: FIXME: arguments are not yet supported :(", parser->line);
 noargs_1:
-            EMIT_OPR(parser, I_PUSHN, (unsigned char)nargs);
 
             *((w_uint *)(parser->code + parser->ncode)) = opcode | WORD_OPERAND;
             parser->ncode += sizeof(opcode);
@@ -919,6 +926,8 @@ noargs_1:
         }
     } else if(accept(parser, TT_FUNCTION)) {
         w_uint nargs = 0, fi = parser->last_fun;
+
+        EMIT(parser, I_PUSHBP);
         if(!peek(parser, TT_NEWLINE) && !peek(parser, TT_EOF)) {
             /* You don't need parens around the args in
             statement level function calls */
@@ -939,16 +948,17 @@ noargs_1:
         }
         assert(nargs < 256);
 noargs_2:
-        EMIT_OPR(parser, I_PUSHN, (unsigned char)nargs);
         EMIT_OPR(parser, I_CALLX, fi);
 
     } else if(accept(parser, TT_RETURN)) {
         if(!parser->in_proc)
             return w_error("%u: can't RETURN from here", parser->line);
-        if(!accept(parser, TT_NEWLINE)) {
+        if(!peek(parser, TT_NEWLINE)) {
             if(!parse_expr(parser)) return 0;
-            EMIT_PTR(parser, I_POPV, 0);
-        }
+        } else
+            EMIT_OPR(parser, I_PUSHN, 0);
+
+        EMIT_PTR(parser, I_POPV, 0);
         EMIT(parser, I_RET);
     } else if(accept(parser, TT_IF)) {
         if(!parse_expr(parser)) return 0;
@@ -1335,6 +1345,7 @@ static int parse_unary(Parser *parser) {
 
 /**
  * value = ID { "[" expr "]" }
+ *      | ID "(" [args] ")"
  *      | FUNCTION "(" [args] ")"
  *      | "(" expr ")"
  *      | dictionary
@@ -1349,9 +1360,9 @@ static int parse_value(Parser *parser) {
     if(accept(parser, TT_ID)) {
         W_variable_meta *var;
         w_ptr name = intern_string(parser, parser->lexeme, parser->len);
-        a = get_variable(parser, parser->lexeme);
-        if(!a) return 0;
         if(peek(parser, '[')) {
+            a = get_variable(parser, parser->lexeme);
+            if(!a) return 0;
             var = REAL_ADDR(parser->meta, a);
             EMIT_PTR(parser, I_PUSHV, var->index);
             while(accept(parser, '[')) {
@@ -1362,6 +1373,7 @@ static int parse_value(Parser *parser) {
         } else if(accept(parser, '(')) {
             w_uint nargs = 0, opcode = I_CALL;
             if(name == EMIT_ERROR) return 0;
+            EMIT(parser, I_PUSHBP);
             if(!accept(parser, ')')) {
                 while(1) {
                     if(!parse_expr(parser)) return 0;
@@ -1371,10 +1383,6 @@ static int parse_value(Parser *parser) {
                 }
                 if(!expect(parser, ')')) return 0;
             }
-            if(nargs > 0) /* Coming soon */
-                return w_error("%u: FIXME: arguments are not yet supported :(", parser->line);
-
-            EMIT_OPR(parser, I_PUSHN, (unsigned char)nargs);
 
             *((w_uint *)(parser->code + parser->ncode)) = opcode | WORD_OPERAND;
             parser->ncode += sizeof(opcode);
@@ -1383,11 +1391,18 @@ static int parse_value(Parser *parser) {
             EMIT_OPR(parser, I_PUSHV, 0);
 
         } else {
+            /* TODO: Maybe if it turns out that there's a proc with the
+            same name we should give the user an error, because they
+            might be omitting the '()' when invoking the procedure */
+            a = get_variable(parser, parser->lexeme);
+            if(!a) return 0;
             var = REAL_ADDR(parser->meta, a);
             EMIT_PTR(parser, I_PUSHV, var->index);
         }
     } else if(accept(parser, TT_FUNCTION)) {
         w_uint nargs = 0, fi = parser->last_fun;
+
+        EMIT(parser, I_PUSHBP);
         if(!expect(parser, '(')) return 0;
         if(!accept(parser, ')')) {
             while(1) {
@@ -1399,7 +1414,6 @@ static int parse_value(Parser *parser) {
             if(!expect(parser, ')')) return 0;
         }
         assert(nargs < 256);
-        EMIT_OPR(parser, I_PUSHN, nargs);
         EMIT_PTR(parser, I_CALLX, fi);
         EMIT_OPR(parser, I_PUSHV, 0);
     } else if(accept(parser, '(')) {
@@ -1747,17 +1761,20 @@ static void dump_bytecode(const W_bytecode *bc) {
                 break;
             case I_POPV :
                 w_printf("%-8s %-4d ; ", "POPV", operand);
-                a = metahdr->vars;
-                while(a) {
-                    W_variable_meta *var = REAL_ADDR(meta, a);
-                    if(var->index == operand) {
-                        char *vname = REAL_ADDR(meta, var->name + sizeof(struct W_string_head));
-                        out_string(vname);
-                        break;
+                if(operand) {
+                    a = metahdr->vars;
+                    while(a) {
+                        W_variable_meta *var = REAL_ADDR(meta, a);
+                        if(var->index == operand) {
+                            char *vname = REAL_ADDR(meta, var->name + sizeof(struct W_string_head));
+                            out_string(vname);
+                            break;
+                        }
+                        a = var->next;
                     }
-                    a = var->next;
-                }
-                w_print_fun("\n");
+                    w_print_fun("\n");
+                } else
+                    w_print_fun("return value\n");
                 break;
 
             case I_JMP  :
@@ -1769,6 +1786,11 @@ static void dump_bytecode(const W_bytecode *bc) {
                 break;
             case I_JNZ  :
                 w_printf("%-8s %04X\n", "JNZ", operand);
+                break;
+            case I_PUSHBP  : w_printf("%-8s\n", "PUSHBP"); break;
+            case I_PUSHFP  : w_printf("%-8s\n", "PUSHFP"); break;
+            case I_RSRV  :
+                w_printf("%-8s %-4d ; %d local variables\n", "RSRV", operand, operand);
                 break;
             case I_CALL  :
                 w_printf("%-8s %04X ; ", "CALL", operand);
@@ -2084,7 +2106,9 @@ error:
     return rv;
 }
 
-#define MAX_STACK   16
+/* Maybe I should've kept the stack at the top of rt->ram and have it grow
+downwards, but I didn't, and the way I did it has at least some benefits */
+#define MAX_STACK   128
 
 typedef enum {HO_STRING, HO_ARRAY, HO_DICT, HO_CONS} HOType;
 
@@ -2692,6 +2716,8 @@ int w_init_runtime(W_runtime *rt, W_bytecode *bc) {
         return w_error("w_init_runtime: bad arguments");
     rt->bc = bc;
     rt->pc = 0;
+    rt->fp = 0;
+    rt->bp = 0;
 
     hdr = REAL_ADDR(bc->rom, 0);
     rt->code = REAL_ADDR(bc->rom, hdr->code_offset);
@@ -2746,6 +2772,10 @@ static int run(W_runtime *rt, w_ptr pc) {
         rt->pc = pc;
         ctr++;
 
+        /* Stack overflows are runtime errors because they can happen with too
+        complex programs, while stack underflows are assertions because they
+        indicate something didn't compile correctly. */
+
         switch(opcode) {
             case I_NOP : break;
             case I_END : done = 1; break;
@@ -2776,8 +2806,7 @@ static int run(W_runtime *rt, w_ptr pc) {
                 break;
 
             case I_POPV :
-                if(rt->sp == 0)
-                    return w_error("%u: stack underflow @%d", find_line(rt, pc), __LINE__);
+                assert(rt->sp > 0);
                 rt->sp--;
                 var = &rt->variables[operand];
                 var->type = stack[rt->sp].type;
@@ -2789,26 +2818,45 @@ static int run(W_runtime *rt, w_ptr pc) {
                 break;
 
             case I_JZ :
-                if(rt->sp == 0)
-                    return w_error("%u: stack underflow @%d", find_line(rt, pc), __LINE__);
+                assert(rt->sp > 0);
                 rt->sp--;
                 if(!w_as_number(rt, &stack[rt->sp]))
                     pc = operand;
                 break;
 
             case I_JNZ :
-                if(rt->sp == 0)
-                    return w_error("%u: stack underflow @%d", find_line(rt, pc), __LINE__);
+                assert(rt->sp > 0);
                 rt->sp--;
                 if(w_as_number(rt, &stack[rt->sp]))
                     pc = operand;
                 break;
 
+            case I_PUSHBP:
+                if(rt->sp == MAX_STACK)
+                    return w_error("%u: stack overflow @%d", find_line(rt, pc), __LINE__);
+                stack[rt->sp].type = WV_PTR;
+                stack[rt->sp].v.p = rt->bp;
+                rt->sp++;
+                rt->bp = rt->sp;
+                break;
+
+            case I_PUSHFP:
+                if(rt->sp == MAX_STACK)
+                    return w_error("%u: stack overflow @%d", find_line(rt, pc), __LINE__);
+                stack[rt->sp].type = WV_PTR;
+                stack[rt->sp].v.p = rt->fp;
+                rt->sp++;
+                rt->fp = rt->sp;
+                break;
+
+            case I_RSRV  :
+                /* TODO: Zero out all the local variables */
+                rt->sp += operand;
+                break;
+
             case I_CALL  :
                 if(rt->sp == MAX_STACK)
                     return w_error("%u: stack overflow @%d", find_line(rt, pc), __LINE__);
-                /* The number of args is already on the stack
-                   Push the return value */
                 stack[rt->sp].type = WV_PTR;
                 stack[rt->sp].v.p = pc;
                 rt->sp++;
@@ -2816,42 +2864,41 @@ static int run(W_runtime *rt, w_ptr pc) {
                 break;
 
             case I_RET :
-                if(rt->sp < 2)
-                    return w_error("%u: stack underflow @%d", find_line(rt, pc), __LINE__);
+                rt->sp = rt->fp - 1;
 
-                /* pop the number of args */
-                if(rt->sp == 0 || stack[--rt->sp].type != WV_PTR)
-                    return w_error("%u: bad return", find_line(rt, pc));
-                pc = stack[rt->sp].v.p;
+                assert(stack[rt->sp].type == WV_PTR);
+                rt->fp = stack[rt->sp].v.p;
 
-                /* pop the number of args */
-                rt->sp--;
+                assert(stack[rt->sp-1].type == WV_PTR);
+                pc = stack[rt->sp - 1].v.p;
+
+                rt->sp = rt->bp - 1;
+
+                assert(stack[rt->sp].type == WV_PTR);
+                rt->bp = stack[rt->sp].v.p;
                 break;
 
             case I_CALLX  : {
 
                 w_uint argc;
                 W_value *argv;
-                w_ptr restore_sp;
                 W_function function;
 
-                assert(rt->sp > 0 && stack[rt->sp - 1].type == WV_NUM);
-
-                argc = stack[--rt->sp].v.n;
-                assert(argc <= rt->sp);
-                argv = &stack[rt->sp - argc];
+                argc = rt->sp - rt->bp;
+                argv = &stack[rt->bp];
 
                 assert(operand < num_functions);
                 function = functions[operand].fun;
-
-                restore_sp = rt->sp - argc;
 
                 /* Return 0 by default */
                 w_return_number(rt, 0);
 
                 if(!function(rt, argc, argv)) return 0;
 
-                rt->sp = restore_sp;
+                rt->sp = rt->bp - 1;
+
+                assert(stack[rt->sp].type == WV_PTR);
+                rt->bp = stack[rt->sp].v.p;
 
             } break;
 

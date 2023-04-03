@@ -110,7 +110,7 @@ typedef struct W_runtime {
     W_value *variables;
     W_value *stack;
 
-    w_ptr sp, pc;
+    w_ptr sp, fp, bp, pc;
 
 } W_runtime;
 
