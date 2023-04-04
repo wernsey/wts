@@ -263,8 +263,9 @@ static int kw_cmp(const void *ap, const void *bp) {
 typedef enum {
     I_NOP, I_END,
     I_PUSHN, I_PUSHS, /* Push Literals */
-    I_PUSHV, /* Push Variable */
-    I_POPV, /* Pop Variable */
+    I_PUSHG, I_POPG, /* Push/Pop global variables */
+    I_PUSHB, I_POPB, /* Push/Pop proc args (relative to bp) */
+    I_PUSHL, I_POPL, /* Push/Pop proc locals (relative to fp) */
     I_JMP, I_JZ, I_JNZ,
     I_PUSHBP, I_PUSHFP, I_RSRV,
     I_CALL, I_CALLX, /* CALL for internal procs, CALLX for external procs */
@@ -293,6 +294,7 @@ typedef struct W_string_head {
 typedef struct W_proc {
     w_ptr name;
     w_ptr dest;
+    w_uint nargs;
     w_ptr next;
 } W_proc;
 
@@ -315,6 +317,13 @@ typedef struct destinations {
     w_uint type, n;
     struct destinations *prev;
 } destinations;
+
+#define LOCAL_NAME_LEN  32
+#define MAX_LOCALS 32
+typedef struct local {
+    char name[LOCAL_NAME_LEN];
+    char isArg;
+} local;
 
 typedef struct parser {
 
@@ -344,10 +353,16 @@ typedef struct parser {
     w_ptr procs;
     w_ptr lines;
 
+    /* Number of global variables */
     w_uint nvars;
 
-    destinations *breaks, *continues;
+    /* Tracking automatic variables: proc args and locals */
     int in_proc;
+    local locals[MAX_LOCALS];
+    w_uint nautos;
+
+    /* Tracking BREAK and CONTINUE statements in loops */
+    destinations *breaks, *continues;
 
     int token, last_token;
 
@@ -743,7 +758,7 @@ static int parse_literal(Parser *parser);
  * ```
  * program = { {NL} ( stmts | proc ) } EOF
  *
- * proc = "proc" ID NL          (* TODO - parameters *)
+ * proc = "proc" ID ['(' ID { ',' ID } ')'] NL
  *          stmts
  *        "end" ["proc"]
  */
@@ -758,32 +773,65 @@ static int parse_program(Parser *parser) {
         else if(is_stmt(parser)) {
             if(!parse_stmts(parser)) return 0;
         } else if(accept(parser, TT_PROC)) {
-            w_ptr name, end, rsrv;
+            w_ptr name, end, rsrv, proc_ptr;
+            w_uint nlocals, i;
+            W_proc *proc;
             EMIT_RESERVE(parser, I_JMP, end);
             if(!expect(parser, TT_ID)) return 0;
             name = intern_string(parser, parser->lexeme, parser->len);
             if(name == EMIT_ERROR) return 0;
-            set_proc(parser, name, parser->ncode);
+            proc_ptr = set_proc(parser, name, parser->ncode);
+            proc = REAL_ADDR(parser->meta, proc_ptr);
 
-            /* TODO: Procedure parameters */
+            parser->nautos = 0;
+            if(accept(parser, '(')) {
+                if(!peek(parser, ')')) {
+                    do {
+                        local *loc;
+                        if(!expect(parser, TT_ID)) return 0;
+                        if(parser->nautos >= MAX_LOCALS)
+                            return w_error("%u: Can't have that many args (max:%d)", parser->line, MAX_LOCALS);
+                        if(parser->len >= LOCAL_NAME_LEN)
+                            return w_error("%u: Name of argument `%s` is too long (max:%d)", parser->line, parser->lexeme, LOCAL_NAME_LEN - 1);
+                        loc = &parser->locals[parser->nautos++];
+                        strncpy(loc->name, parser->lexeme, parser->len);
+                        loc->name[parser->len] = '\0';
+                        loc->isArg = 1;
+                        proc->nargs++;
+                    } while(accept(parser, ','));
+                }
+                if(!expect(parser, ')')) return 0;
+            }
+
             EMIT(parser, I_PUSHFP);
             EMIT_RESERVE(parser, I_RSRV, rsrv); /* TODO: Maybe PUSHFP and RSRV can be combined?  */
 
             if(!expect(parser, TT_NEWLINE)) return 0;
             parser->in_proc = 1;
             if(!parse_stmts(parser)) return 0;
+            nlocals = parser->nautos - proc->nargs;
             parser->in_proc = 0;
+
+            /**************
+            printf("PROC %s compiled:\n", (char*)REAL_ADDR(parser->meta, proc->name + sizeof(struct W_string_head)));
+            for(i = 0; i < parser->nautos; i++) {
+                printf("* %-16s %s\n", parser->locals[i].name, parser->locals[i].isArg ? "ARG": "LOC");
+            }
+            **************/
+
+            parser->nautos = 0;
             if(!expect(parser, TT_END)) return 0;
             accept(parser, TT_PROC);
             if(!peek(parser, TT_EOF)) {
                 if(!expect(parser, TT_NEWLINE)) return 0;
             }
             EMIT_OPR(parser, I_PUSHN, 0);
-            EMIT_OPR(parser, I_POPV, 0);
+            EMIT_OPR(parser, I_POPG, 0);
             EMIT(parser, I_RET);
 
             SET_OPERAND(parser, end, parser->ncode);
-            SET_OPERAND(parser, rsrv, 7); /* FIXME: How many local variables?? */
+            SET_OPERAND(parser, rsrv, nlocals);
+
         } else {
             return w_error("%u: statement or procedure expected (%d)", parser->line, parser->token);
         }
@@ -878,7 +926,7 @@ static int parse_stmt(Parser *parser) {
         var = REAL_ADDR(parser->meta, a);
 
         if(accept(parser, '[')) {
-            EMIT_PTR(parser, I_PUSHV, var->index);
+            EMIT_PTR(parser, I_PUSHG, var->index);
             if(!parse_expr(parser)) return 0;
             if(!expect(parser, ']')) return 0;
             while(accept(parser, '[')) {
@@ -891,7 +939,7 @@ static int parse_stmt(Parser *parser) {
             EMIT(parser, I_ASET);
         } else if(accept(parser, '=')) {
             if(!parse_expr(parser)) return 0;
-            EMIT_PTR(parser, I_POPV, var->index);
+            EMIT_PTR(parser, I_POPG, var->index);
         } else {
             w_uint nargs = 0, opcode = I_CALL;
 
@@ -958,7 +1006,7 @@ noargs_2:
         } else
             EMIT_OPR(parser, I_PUSHN, 0);
 
-        EMIT_PTR(parser, I_POPV, 0);
+        EMIT_PTR(parser, I_POPG, 0);
         EMIT(parser, I_RET);
     } else if(accept(parser, TT_IF)) {
         if(!parse_expr(parser)) return 0;
@@ -1116,7 +1164,7 @@ elseif:
         if(accept(parser, '=')) {
 
             if(!parse_expr(parser)) return 0;
-            EMIT_PTR(parser, I_POPV, var->index);
+            EMIT_PTR(parser, I_POPG, var->index);
 
             if(accept(parser, TT_TO))
                 comp = TT_TO;
@@ -1128,7 +1176,7 @@ elseif:
             EMIT_RESERVE(parser, I_JMP, body1);
 
             cond = parser->ncode;
-            EMIT_PTR(parser, I_PUSHV, var->index);
+            EMIT_PTR(parser, I_PUSHG, var->index);
             if(!parse_expr(parser)) return 0;
             if(comp == TT_TO) {
                 EMIT(parser, I_CMPLE);
@@ -1140,14 +1188,14 @@ elseif:
             EMIT_RESERVE(parser, I_JMP, body2);
 
             step = parser->ncode;
-            EMIT_PTR(parser, I_PUSHV, var->index);
+            EMIT_PTR(parser, I_PUSHG, var->index);
             if(accept(parser, TT_STEP)) {
                 if(!parse_expr(parser)) return 0;
             } else {
                 EMIT_OPR(parser, I_PUSHN, comp == TT_TO ? 1 : -1);
             }
             EMIT(parser, I_ADD);
-            EMIT_PTR(parser, I_POPV, var->index);
+            EMIT_PTR(parser, I_POPG, var->index);
             EMIT_PTR(parser, I_JMP, cond);
 
             SET_OPERAND(parser, body1, parser->ncode);
@@ -1170,7 +1218,7 @@ elseif:
             /* (1) This leaves an array/dict on the stack */
             EMIT(parser, I_DUP);
             EMIT(parser, I_FIRST);
-            EMIT_PTR(parser, I_POPV, var->index);
+            EMIT_PTR(parser, I_POPG, var->index);
 
             body1 = parser->ncode;
             if(accept(parser, TT_NEWLINE)) {
@@ -1182,9 +1230,9 @@ elseif:
 
             step = parser->ncode;
             EMIT(parser, I_DUP);
-            EMIT_PTR(parser, I_PUSHV, var->index);
+            EMIT_PTR(parser, I_PUSHG, var->index);
             EMIT_RESERVE(parser, I_NEXT, end);
-            EMIT_PTR(parser, I_POPV, var->index);
+            EMIT_PTR(parser, I_POPG, var->index);
 
             EMIT_PTR(parser, I_JMP, body1);
 
@@ -1364,7 +1412,7 @@ static int parse_value(Parser *parser) {
             a = get_variable(parser, parser->lexeme);
             if(!a) return 0;
             var = REAL_ADDR(parser->meta, a);
-            EMIT_PTR(parser, I_PUSHV, var->index);
+            EMIT_PTR(parser, I_PUSHG, var->index);
             while(accept(parser, '[')) {
                 if(!parse_expr(parser)) return 0;
                 if(!expect(parser, ']')) return 0;
@@ -1388,7 +1436,7 @@ static int parse_value(Parser *parser) {
             parser->ncode += sizeof(opcode);
             *((w_uint *)(parser->code + parser->ncode)) = name;
             parser->ncode += sizeof(name);
-            EMIT_OPR(parser, I_PUSHV, 0);
+            EMIT_OPR(parser, I_PUSHG, 0);
 
         } else {
             /* TODO: Maybe if it turns out that there's a proc with the
@@ -1397,7 +1445,7 @@ static int parse_value(Parser *parser) {
             a = get_variable(parser, parser->lexeme);
             if(!a) return 0;
             var = REAL_ADDR(parser->meta, a);
-            EMIT_PTR(parser, I_PUSHV, var->index);
+            EMIT_PTR(parser, I_PUSHG, var->index);
         }
     } else if(accept(parser, TT_FUNCTION)) {
         w_uint nargs = 0, fi = parser->last_fun;
@@ -1415,7 +1463,7 @@ static int parse_value(Parser *parser) {
         }
         assert(nargs < 256);
         EMIT_PTR(parser, I_CALLX, fi);
-        EMIT_OPR(parser, I_PUSHV, 0);
+        EMIT_OPR(parser, I_PUSHG, 0);
     } else if(accept(parser, '(')) {
         if(!parse_expr(parser)) return 0;
         return expect(parser, ')');
@@ -1584,6 +1632,7 @@ static void init_parser(Parser *parser, struct input_reader *reader) {
     parser->breaks = NULL;
     parser->continues = NULL;
     parser->in_proc = 0;
+    parser->nautos = 0;
 
     parser->strings = 0;
     parser->vars = 0;
@@ -1741,8 +1790,8 @@ static void dump_bytecode(const W_bytecode *bc) {
                 out_string(meta + operand + sizeof(struct W_string_head));
                 w_print_fun("\"\n");
                 break;
-            case I_PUSHV :
-                w_printf("%-8s %-4d ; ", "PUSHV", operand);
+            case I_PUSHG :
+                w_printf("%-8s %-4d ; ", "PUSHG", operand);
                 if(operand) {
                     a = metahdr->vars;
                     while(a) {
@@ -1759,8 +1808,8 @@ static void dump_bytecode(const W_bytecode *bc) {
                     w_print_fun("return value\n");
 
                 break;
-            case I_POPV :
-                w_printf("%-8s %-4d ; ", "POPV", operand);
+            case I_POPG :
+                w_printf("%-8s %-4d ; ", "POPG", operand);
                 if(operand) {
                     a = metahdr->vars;
                     while(a) {
@@ -1777,6 +1826,10 @@ static void dump_bytecode(const W_bytecode *bc) {
                     w_print_fun("return value\n");
                 break;
 
+            case I_PUSHB  : w_printf("%-8s %-4d ; arg[%d]\n", "PUSHB", operand, operand); break;
+            case I_POPB  : w_printf("%-8s %-4d ; arg[%d]\n", "POPB", operand, operand); break;
+            case I_PUSHL  : w_printf("%-8s %-4d ; local[%d]\n", "PUSHL", operand, operand); break;
+            case I_POPL  : w_printf("%-8s %-4d ; local[%d]\n", "POPL", operand, operand); break;
             case I_JMP  :
                 w_printf("%-8s %04X\n", "JMP", operand);
                 break;
@@ -1892,7 +1945,7 @@ void w_show_info(W_bytecode *bc) {
         while(a) {
             W_proc *proc = REAL_ADDR(meta, a);
             char *vname = REAL_ADDR(meta, proc->name);
-            w_printf("  %04X: %-16s => %04X\n", a, vname + sizeof(struct W_string_head), proc->dest);
+            w_printf("  %04X: %-16s/%-2d => %04X\n", a, vname + sizeof(struct W_string_head), proc->nargs, proc->dest);
             a = proc->next;
         }
     }
@@ -2796,7 +2849,7 @@ static int run(W_runtime *rt, w_ptr pc) {
                 rt->sp++;
             } break;
 
-            case I_PUSHV :
+            case I_PUSHG :
                 if(rt->sp == MAX_STACK)
                     return w_error("%u: stack overflow @%d", find_line(rt, pc), __LINE__);
                 var = &rt->variables[operand];
@@ -2805,10 +2858,44 @@ static int run(W_runtime *rt, w_ptr pc) {
                 rt->sp++;
                 break;
 
-            case I_POPV :
+            case I_POPG :
                 assert(rt->sp > 0);
                 rt->sp--;
                 var = &rt->variables[operand];
+                var->type = stack[rt->sp].type;
+                var->v = stack[rt->sp].v;
+                break;
+
+            case I_PUSHB :
+                if(rt->sp == MAX_STACK)
+                    return w_error("%u: stack overflow @%d", find_line(rt, pc), __LINE__);
+                var = &rt->variables[rt->bp + operand];
+                stack[rt->sp].type = var->type;
+                stack[rt->sp].v = var->v;
+                rt->sp++;
+                break;
+
+            case I_POPB :
+                assert(rt->sp > 0);
+                rt->sp--;
+                var = &rt->variables[rt->bp + operand];
+                var->type = stack[rt->sp].type;
+                var->v = stack[rt->sp].v;
+                break;
+
+            case I_PUSHL :
+                if(rt->sp == MAX_STACK)
+                    return w_error("%u: stack overflow @%d", find_line(rt, pc), __LINE__);
+                var = &rt->variables[rt->fp + operand];
+                stack[rt->sp].type = var->type;
+                stack[rt->sp].v = var->v;
+                rt->sp++;
+                break;
+
+            case I_POPL :
+                assert(rt->sp > 0);
+                rt->sp--;
+                var = &rt->variables[rt->fp + operand];
                 var->type = stack[rt->sp].type;
                 var->v = stack[rt->sp].v;
                 break;
