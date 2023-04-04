@@ -209,15 +209,15 @@ enum TokenType {
     TT_END, TT_NEWLINE,
     TT_INT, TT_STR,
     TT_ID, TT_FUNCTION,
-    TT_PROC, TT_RETURN,
+    TT_PROC, TT_RETURN, TT_LOCAL,
     TT_IF, TT_THEN, TT_ELSE, TT_ELSEIF,
     TT_WHILE, TT_DO, TT_WEND, TT_LOOP, TT_UNTIL,
     TT_BREAK, TT_CONTINUE,
     TT_FOR, TT_TO, TT_DOWNTO, TT_STEP, TT_NEXT, TT_IN,
-    TT_AND, TT_OR, TT_NOT,
+    TT_SELECT, TT_CASE, TT_DEFAULT,
+    TT_AND = 'A', TT_OR, TT_NOT,
     TT_MOD,
     TT_NEQ, TT_LE, TT_GE,
-    TT_SELECT = 'A', TT_CASE, TT_DEFAULT,
 };
 
 static struct Keyword {
@@ -238,6 +238,7 @@ static struct Keyword {
     {"FOR", TT_FOR},
     {"IF", TT_IF},
     {"IN", TT_IN},
+    {"LOCAL", TT_LOCAL},
     {"LOOP", TT_LOOP},
     {"MOD", TT_MOD},
     {"NEXT", TT_NEXT},
@@ -730,6 +731,7 @@ static int is_stmt(Parser *parser) {
         case TT_WHILE:
         case TT_DO:
         case TT_FOR:
+        case TT_LOCAL:
         case TT_CONTINUE:
         case TT_BREAK:
             return 1;
@@ -812,12 +814,12 @@ static int parse_program(Parser *parser) {
             nlocals = parser->nautos - proc->nargs;
             parser->in_proc = 0;
 
-            /**************
+            /**************/
             printf("PROC %s compiled:\n", (char*)REAL_ADDR(parser->meta, proc->name + sizeof(struct W_string_head)));
             for(i = 0; i < parser->nautos; i++) {
                 printf("* %-16s %s\n", parser->locals[i].name, parser->locals[i].isArg ? "ARG": "LOC");
             }
-            **************/
+            /**************/
 
             parser->nautos = 0;
             if(!expect(parser, TT_END)) return 0;
@@ -879,6 +881,7 @@ static void fix_breaks_and_continues(Parser *parser, w_ptr bdest, w_ptr cdest) {
 /**
  * stmt = ID [ "[" expr "]" ] "=" expr
  *      | FUNCTION [ ["("] args [")"] ]
+ *      | "local" ID { "," ID }
  *      | "return" [expr]
  *      | "if" expr "then" stmt [ "else" stmt ]
  *      | "if" expr "then" NL stmts
@@ -998,6 +1001,21 @@ noargs_1:
 noargs_2:
         EMIT_OPR(parser, I_CALLX, fi);
 
+    } else if(accept(parser, TT_LOCAL)) {
+        if(!parser->in_proc)
+            return w_error("%u: can't declare local variables here", parser->line);
+        do {
+            local *loc;
+            if(!expect(parser, TT_ID)) return 0;
+            if(parser->nautos >= MAX_LOCALS)
+                return w_error("%u: Can't have that many args/locals (max:%d)", parser->line, MAX_LOCALS);
+            if(parser->len >= LOCAL_NAME_LEN)
+                return w_error("%u: Name of variable `%s` is too long (max:%d)", parser->line, parser->lexeme, LOCAL_NAME_LEN - 1);
+            loc = &parser->locals[parser->nautos++];
+            strncpy(loc->name, parser->lexeme, parser->len);
+            loc->name[parser->len] = '\0';
+            loc->isArg = 0;
+        } while(accept(parser, ','));
     } else if(accept(parser, TT_RETURN)) {
         if(!parser->in_proc)
             return w_error("%u: can't RETURN from here", parser->line);
