@@ -14,8 +14,11 @@ WTS - What The Script!?
  *      * I suggest `ENTRY` as the name.
  *      * Then rename `PUSHBP` to `SAVEBP` because it's a bit different from the other
  *        PUSH instructions.
- *  [ ] I'm implementing procedures through the "PROC" statement. Should local variables be
- *      stored in a dict or individually on the stack? I haven't decided.
+ *  [x] How on earth are we going to determine whether a proc was called with the correct number
+ *      of args if we're only going to resolve it later in `resolve_procs()`?
+ *  [x] I'm implementing procedures through the "PROC" statement. Should local variables be
+ *      stored in a dict or individually on the stack? ~~I haven't decided.~~
+ *      * I have decided: On the stack
  *  [ ] A *YIELD* mechanism for cooperative multitasking
  *      * It should take the form of a `w_yield()` function in the API, that puts the
  *        interpreter in a YIELDED state.
@@ -552,6 +555,18 @@ static w_ptr set_proc(Parser *parser, w_ptr name, w_ptr dest) {
     return proc_ptr;
 }
 
+static w_ptr get_proc(Parser *parser, w_ptr name) {
+    W_proc *proc;
+    w_ptr proc_ptr;
+    proc_ptr = parser->procs;
+    while(proc_ptr) {
+        proc = REAL_ADDR(parser->meta, proc_ptr);
+        if(proc->name == name) return proc_ptr;
+        proc_ptr = proc->next;
+    }
+    return 0;
+}
+
 static int get_token(Parser *parser) {
     int c, i, k;
 
@@ -776,14 +791,26 @@ static int parse_program(Parser *parser) {
             if(!parse_stmts(parser)) return 0;
         } else if(accept(parser, TT_PROC)) {
             w_ptr name, end, rsrv, proc_ptr;
-            w_uint nlocals, i;
+            w_uint nargs = 0, nlocals, prev = 0, i;
             W_proc *proc;
             EMIT_RESERVE(parser, I_JMP, end);
             if(!expect(parser, TT_ID)) return 0;
             name = intern_string(parser, parser->lexeme, parser->len);
             if(name == EMIT_ERROR) return 0;
-            proc_ptr = set_proc(parser, name, parser->ncode);
-            proc = REAL_ADDR(parser->meta, proc_ptr);
+            proc_ptr = get_proc(parser, name);
+            if(proc_ptr) {
+                proc = REAL_ADDR(parser->meta, proc_ptr);
+                if(proc->dest == 0xFFFF) {
+                    /* Procedure was called before being defined */
+                    proc->dest = parser->ncode;
+                    prev = 1;
+                } else {
+                    return w_error("%u: Duplicate procedure `%s`", parser->line, parser->lexeme);
+                }
+            } else {
+                proc_ptr = set_proc(parser, name, parser->ncode);
+                proc = REAL_ADDR(parser->meta, proc_ptr);
+            }
 
             parser->nautos = 0;
             if(accept(parser, '(')) {
@@ -799,11 +826,19 @@ static int parse_program(Parser *parser) {
                         strncpy(loc->name, parser->lexeme, parser->len);
                         loc->name[parser->len] = '\0';
                         loc->isArg = 1;
-                        proc->nargs++;
+                        nargs++;
                     } while(accept(parser, ','));
                 }
                 if(!expect(parser, ')')) return 0;
             }
+
+            if(prev) {
+                if(proc->nargs != nargs) {
+                    char *pname = REAL_ADDR(parser->meta, proc->name + sizeof(struct W_string_head));
+                    return w_error("%u: %s expects %d args; previously called with %d", parser->line, pname, nargs, proc->nargs);
+                }
+            } else
+                proc->nargs = nargs;
 
             EMIT(parser, I_PUSHFP);
             EMIT_RESERVE(parser, I_RSRV, rsrv); /* TODO: Maybe PUSHFP and RSRV can be combined?  */
@@ -945,6 +980,8 @@ static int parse_stmt(Parser *parser) {
             EMIT_PTR(parser, I_POPG, var->index);
         } else {
             w_uint nargs = 0, opcode = I_CALL;
+            w_ptr proc_ptr;
+            W_proc *proc;
 
             EMIT(parser, I_PUSHBP);
             if(!peek(parser, TT_NEWLINE) && !peek(parser, TT_EOF)) {
@@ -968,6 +1005,24 @@ static int parse_stmt(Parser *parser) {
             assert(nargs < 256);
 
 noargs_1:
+
+            proc_ptr = get_proc(parser, name);
+            if(proc_ptr) {
+                proc = REAL_ADDR(parser->meta, proc_ptr);
+                if(proc->dest != 0xFFFF) {
+                    proc = REAL_ADDR(parser->meta, proc_ptr);
+                    if(proc->nargs != nargs) {
+                        char *pname = REAL_ADDR(parser->meta, proc->name + sizeof(struct W_string_head));
+                        return w_error("%u: %s expects %d args; got %d", parser->line, pname, proc->nargs, nargs);
+                    }
+                }
+            } else {
+                /* Make a note of how many args we called the proc with
+                to check when the PROC is actually defined */
+                proc_ptr = set_proc(parser, name, 0xFFFF);
+                proc = REAL_ADDR(parser->meta, proc_ptr);
+                proc->nargs = nargs;
+            }
 
             *((w_uint *)(parser->code + parser->ncode)) = opcode | WORD_OPERAND;
             parser->ncode += sizeof(opcode);
@@ -1438,6 +1493,8 @@ static int parse_value(Parser *parser) {
             }
         } else if(accept(parser, '(')) {
             w_uint nargs = 0, opcode = I_CALL;
+            w_ptr proc_ptr;
+            W_proc *proc;
             if(name == EMIT_ERROR) return 0;
             EMIT(parser, I_PUSHBP);
             if(!accept(parser, ')')) {
@@ -1448,6 +1505,24 @@ static int parse_value(Parser *parser) {
                     if(!accept(parser, ',')) break;
                 }
                 if(!expect(parser, ')')) return 0;
+            }
+
+            proc_ptr = get_proc(parser, name);
+            if(proc_ptr) {
+                proc = REAL_ADDR(parser->meta, proc_ptr);
+                if(proc->dest != 0xFFFF) {
+                    proc = REAL_ADDR(parser->meta, proc_ptr);
+                    if(proc->nargs != nargs) {
+                        char *pname = REAL_ADDR(parser->meta, proc->name + sizeof(struct W_string_head));
+                        return w_error("%u: %s expects %d args; got %d", parser->line, pname, proc->nargs, nargs);
+                    }
+                }
+            } else {
+                /* Make a note of how many args we called the proc with
+                to check when the PROC is actually defined */
+                proc_ptr = set_proc(parser, name, 0xFFFF);
+                proc = REAL_ADDR(parser->meta, proc_ptr);
+                proc->nargs = nargs;
             }
 
             *((w_uint *)(parser->code + parser->ncode)) = opcode | WORD_OPERAND;
@@ -1609,15 +1684,16 @@ static int resolve_procs(W_bytecode *bc) {
         addr = p;
         opcode = decode(code, &p, &operand);
         if(opcode == I_CALL) {
-            /* FIXME: Verify that this is actually correct... */
             char *name = REAL_ADDR(meta, operand + sizeof(struct W_string_head));
             a = metahdr->procs;
             while(a) {
                 W_proc *proc = REAL_ADDR(meta, a);
-                char *lname = REAL_ADDR(meta, proc->name + sizeof(struct W_string_head));
-                if(!strcmp(name, lname)) {
-                    WORD_DEREF(code, addr + sizeof(addr)) = proc->dest;
-                    goto next;
+                if(proc->dest != 0xFFFF) {
+                    char *lname = REAL_ADDR(meta, proc->name + sizeof(struct W_string_head));
+                    if(!strcmp(name, lname)) {
+                        WORD_DEREF(code, addr + sizeof(addr)) = proc->dest;
+                        goto next;
+                    }
                 }
                 a = proc->next;
             }
@@ -3853,11 +3929,11 @@ static int bif_num(W_runtime *rt, int argc, W_value *argv) {
 /**
  * ## String Functions
  *
- * `LEN(o)`
- * :   Returns the length of the object `o`.
+ * `LEN(s)`
+ * :   Returns the length of `s`.
  *
- *     If `o` is an array or dictionary it returns the number of items.
- *     Otherwise it treats `o` as a string, it returns the number of
+ *     If `s` is an array or dictionary it returns the number of items.
+ *     Otherwise it treats `s` as a string, it returns the number of
  *     characters.
  */
 static int bif_len(W_runtime *rt, int argc, W_value *argv) {
