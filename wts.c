@@ -9,13 +9,20 @@ WTS - What The Script!?
  *
  *  [x] Now that the call stack is sorted, actually implement function args and
  *      local variables.
- *  [ ] Zero out all the local variables in the RSRV instruction
- *  [ ] The `PUSHFP` and `RSRV` instructions can be combined, since they're always used
+ *  [x] Zero out all the local variables in the RSRV instruction
+ *  [x] The `PUSHFP` and `RSRV` instructions can be combined, since they're always used
  *      together, and only `RSRV` takes an operand.
- *      * I suggest `ENTRY` as the name.
+ *      * I suggest `ENTER` as the name.
  *      [x] Then rename `PUSHBP` to `SAVEBP` because it's a bit different from the other
  *        PUSH instructions.
- *  [ ] I should support the syntax `LOCAL var = expr`
+ *  [x] I should support the syntax `LOCAL var = expr`
+ *  [ ] I need to restore the `w_call()` API function to call script procs from a C program.
+ *      * It needs to be able to handle multiple args, so I suggest
+ *        `int w_call(W_runtime *rt, int nargs, ...)`
+ *      * How would you deal with array and dict arguments?
+ *  [ ] Need some API functions to manipulate arrays and dicts.
+ *      * I think the best way would be to get the array/dict to the top of the stack,
+ *        retrieve it as a `W_value` pointer, and then manipulate it from there.
  *  [ ] A *YIELD* mechanism for cooperative multitasking
  *      * It should take the form of a `w_yield()` function in the API, that puts the
  *        interpreter in a YIELDED state.
@@ -24,7 +31,7 @@ WTS - What The Script!?
  *        of the YIELDED state.
  *  [ ] You should be able to tell the interpreter to *YIELD* after a certain number of
  *      instructions for the case where a haywire script goes into an infinite loop.
- *  [ ] Get rid of the list functions, `LLEN()` through `LTAIL()`. They were delightfully
+ *  [x] Get rid of the list functions, `LLEN()` through `LTAIL()`. They were delightfully
  *      eccentric when I first added them, but a bit redundant now that we have arrays.
  *  [ ] Do we need some Array functions?
  *      * `FIND(A, item)` that returns the index of `item` if it's in `A`, 0 otherwise.
@@ -34,12 +41,15 @@ WTS - What The Script!?
  *        It will need to REDIM internally.
  *      * `SORT(A)` that sorts the array by values.
  *      * `REVERSE(A)` reverses all the items in an array.
- *      * `HEAD()` and `TAIL()` - same as the list functions.
+ *      * ~~`HEAD()` and `TAIL()` - same as the list functions.~~
  *  [ ] Actually, I need a `int w_value_cmp(W_value A, W_value B)` function that basically
  *      has the same semantics as `strcmp()` - I can use that in abovementioned `FIND(A)`
  *      and `SORT(A)` functions, use it for comparison operators in the VM, and use it for
  *      the key comparison function in the hash tables. It will ensure that value comparisons
  *      are consistent throughout.
+ *  [ ] If `MIN()` or `MAX()` are called with a single array argument, it should return the
+ *      smallest/largest value in the array.
+ *      * It could also use this abovementioned `w_value_cmp()` function to do the comparison.
  *  [ ] I wonder how difficult it could be to turn into an [Actually Portable Executable][ape].
  *      See also [cosmopolitan][]
  *
@@ -284,7 +294,7 @@ typedef enum {
     I_PUSHB, I_POPB, /* Push/Pop proc args (relative to bp) */
     I_PUSHL, I_POPL, /* Push/Pop proc locals (relative to fp) */
     I_JMP, I_JZ, I_JNZ,
-    I_SAVEBP, I_PUSHFP, I_RSRV,
+    I_SAVEBP, I_ENTER,
     I_CALL, I_CALLX, /* CALL for internal procs, CALLX for external procs */
     I_RET,
     I_ADD, I_SUB, I_MUL, I_DIV, I_MOD, I_CAT,
@@ -879,8 +889,7 @@ static int parse_program(Parser *parser) {
             } else
                 proc->nargs = nargs;
 
-            EMIT(parser, I_PUSHFP);
-            EMIT_RESERVE(parser, I_RSRV, rsrv); /* TODO: Maybe PUSHFP and RSRV can be combined?  */
+            EMIT_RESERVE(parser, I_ENTER, rsrv); /* TODO: Maybe PUSHFP and RSRV can be combined?  */
 
             if(!expect(parser, TT_NEWLINE)) return 0;
             parser->proc = proc;
@@ -1101,6 +1110,10 @@ noargs_2:
             strncpy(loc->name, parser->lexeme, parser->len);
             loc->name[parser->len] = '\0';
             loc->isArg = 0;
+            if(accept(parser, '=')) {
+                if(!parse_expr(parser)) return 0;
+                EMIT_PTR(parser, I_POPL, parser->nautos - 1 - parser->proc->nargs);
+            }
         } while(accept(parser, ','));
     } else if(accept(parser, TT_RETURN)) {
         if(!parser->proc)
@@ -1964,9 +1977,8 @@ static void dump_bytecode(const W_bytecode *bc) {
                 w_printf("%-8s %04X\n", "JNZ", operand);
                 break;
             case I_SAVEBP  : w_printf("%-8s %04X\n", "SAVEBP", operand); break;
-            case I_PUSHFP  : w_printf("%-8s\n", "PUSHFP"); break;
-            case I_RSRV  :
-                w_printf("%-8s %-4d ; %d local variables\n", "RSRV", operand, operand);
+            case I_ENTER  :
+                w_printf("%-8s %-4d ; %d local variables\n", "ENTER", operand, operand);
                 break;
             case I_CALL  :
                 w_printf("%-8s %04X ; ", "CALL", operand);
@@ -3041,33 +3053,33 @@ static int run(W_runtime *rt, w_ptr pc) {
             case I_SAVEBP:
                 if(rt->sp == MAX_STACK)
                     return w_error("%u: stack overflow @%d", find_line(rt, pc), __LINE__);
-                /*printf("@@@ SAVEBP: stack[%d]=bp:%d; bp=%d; sp=%d\n", rt->sp, rt->bp, rt->sp - operand, rt->sp+1);*/
                 stack[rt->sp].type = WV_PTR;
                 stack[rt->sp].v.p = rt->bp;
                 rt->bp = rt->sp - operand;
                 rt->sp++;
                 break;
 
-            case I_PUSHFP:
+            case I_ENTER: {
                 if(rt->sp == MAX_STACK)
                     return w_error("%u: stack overflow @%d", find_line(rt, pc), __LINE__);
-                /*printf("@@@ PUSHFP: stack[%d]=fp:%d; fp=sp=%d\n", rt->sp, rt->fp, rt->sp+1);*/
                 stack[rt->sp].type = WV_PTR;
                 stack[rt->sp].v.p = rt->fp;
                 rt->sp++;
                 rt->fp = rt->sp;
-                break;
-
-            case I_RSRV  :
-                /* TODO: Zero out all the local variables */
-                /*printf("@@@ RSRV: sp=%d\n", rt->sp+operand);*/
+#if 0
                 rt->sp += operand;
-                break;
+#else
+                /* Zero out all the local variables */
+                for(tmp = 0; tmp < operand; tmp++, rt->sp++) {
+                    stack[rt->sp].type = WV_NUM;
+                    stack[rt->sp].v.n = 0;
+                }
+#endif
+                } break;
 
             case I_CALL  :
                 if(rt->sp == MAX_STACK)
                     return w_error("%u: stack overflow @%d", find_line(rt, pc), __LINE__);
-                /*printf("@@@ CALL: stack[%d]=pc:%04X; sp=%d; pc=%04X\n", rt->sp, pc, rt->sp+1, operand);*/
                 stack[rt->sp].type = WV_PTR;
                 stack[rt->sp].v.p = pc;
                 rt->sp++;
@@ -3076,40 +3088,24 @@ static int run(W_runtime *rt, w_ptr pc) {
 
             case I_RET :
                 rt->sp = rt->fp - 1;
-
-                /*printf("@@@ RET: fp=stack[%d]=%d; pc=stack[%d]=%04X; sp=bp:%d; bp=stack[%d]=%d\n",
-                    rt->sp, stack[rt->sp].v.p,
-                    rt->sp-1, stack[rt->sp-1].v.p,
-                    rt->bp,
-                    rt->sp-2, stack[rt->sp-2].v.p);*/
-
                 assert(stack[rt->sp].type == WV_PTR);
                 rt->fp = stack[rt->sp].v.p;
-
                 assert(stack[rt->sp-1].type == WV_PTR);
                 pc = stack[--rt->sp].v.p;
-
                 assert(stack[rt->sp-1].type == WV_PTR);
                 tmp = stack[--rt->sp].v.p;
-
                 rt->sp = rt->bp;
-
                 rt->bp = tmp;
-
-
                 break;
 
             case I_CALLX  : {
-                w_uint argc, ssp;
+                w_uint argc;
                 W_value *argv;
                 W_function function;
 
-                ssp = rt->sp-1;
-
+                tmp = rt->sp-1;
                 argc = rt->sp - rt->bp - 1;
                 argv = &stack[rt->bp];
-
-                /*printf("@@@ CALLX: argc=%d; bp=%d; sp=%d\n", argc, rt->bp, rt->sp);*/
 
                 assert(operand < num_functions);
                 function = functions[operand].fun;
@@ -3119,11 +3115,8 @@ static int run(W_runtime *rt, w_ptr pc) {
 
                 if(!function(rt, argc, argv)) return 0;
 
-                /*printf("@@@      > sp=bp:%d; bp=stack[%d]=%d\n", rt->bp, ssp, stack[ssp].v.p);*/
-
-                assert(stack[ssp].type == WV_PTR);
-                tmp = stack[ssp].v.p;
-
+                assert(stack[tmp].type == WV_PTR);
+                tmp = stack[tmp].v.p;
                 rt->sp = rt->bp;
                 rt->bp = tmp;
             } break;
@@ -4197,310 +4190,6 @@ static int bif_match(W_runtime *rt, int argc, W_value *argv) {
 }
 
 /**
- * ## List Functions
- *
- * WTS has some functions to manipulate strings representing lists of items.
- *
- * Examples of lists:
- *
- * * `''` - an empty list. A list with 0 items.
- * * `'a'` - a list with a single items, `'a'`.
- * * `'a;b'` - a list with two items, `'a'` and `'b'`.
- * * `'a;b;'` - also a list with two items, `'a'` and `'b'`.
- *   The empty string after the last `;` is not considered to be an item.
- * * `' a ; b ; c '` - a list with three items, `'a'`, `'b'` and `'c'`.
- *   Whitespace characters around the items are trimmed.
- * * `'a;;b'` - a list with three items, `'a'`, an empty item `''` and `'b'`.
- * * `'a; ;b'` - a list with three items, `'a'`, an empty item `''` and `'b'`.
- * * `';'` - a list with one item, a blank string `''`.
- *   The empty string before the `;` is considered to be an item, but
- *   the empty string after the `;` is _not_ considered to be an item.
- * * `'a;'` - a list with one item, `'a'`.
- *   The empty string after the `;` is not considered to be an item.
- * * `'a; '` - a list with two items, `'a'` and  `''`.
- *   The space character after the `;` _is_ considered to be an item, but is trimmed.
- *
- * Lists are indexed from 1: In functions that take a parameter `n` (like `LGET()`
- * and `LSET()`)  the first item is at 1 and the last item is at `LLEN(list)`
- *
- * !!! WARNING:
- *     I am obligated to tell you that most operations on lists are $O(n)$
- */
-
-#define LIST_DELIM ';'
-
-/**
- * `LLEN(list)`
- * :   Computes the length of a list. Returns the number of items in a list.
- */
-static int bif_llen(W_runtime *rt, int argc, W_value *argv) {
-    w_uint ctr = 0;
-    const char *str;
-#if W_REENTRANT
-    char buffer1[W_STR_SIZE+1];
-#endif
-    if(argc != 1 || !w_is_string(&argv[0]))
-        return w_error("%u: LLEN() expects a string argument", w_current_line(rt));
-    str = w_as_string_cvrt(rt, &argv[0], buffer1, sizeof(buffer1));
-    for(;;) {
-        if(!str[0]) break;
-        while(str[0] && str[0] != LIST_DELIM) str++;
-        ctr++;
-        if(str[0] == LIST_DELIM)
-            str++;
-    }
-    return w_return_number(rt, ctr);
-}
-
-/**
- * `LGET(list, n)`
- * :   Gets the `n`'th item in a list.
- */
-static int bif_lget(W_runtime *rt, int argc, W_value *argv) {
-    w_uint ctr = 0;
-    w_int n;
-    const char *str, *start, *end;
-#if W_REENTRANT
-    char buffer1[W_STR_SIZE+1];
-#endif
-    if(argc != 2 || !w_is_string(&argv[0]) || !w_is_number(&argv[1]))
-        return w_error("%u: LGET() expects a string and a number argument", w_current_line(rt));
-    str = w_as_string_cvrt(rt, &argv[0], buffer1, sizeof(buffer1));
-    n = w_as_number(rt, &argv[1]);
-    if(n <= 0)
-        return w_return_stringl(rt, "", 0);
-    for(;;) {
-        if(!str[0]) break;
-        start = str;
-        while(str[0] && str[0] != LIST_DELIM) str++;
-        ctr++;
-        if(ctr == n) {
-            end = str;
-            while(start < end && isspace(start[0])) start++;
-            while(end - 1 > start && isspace(end[-1])) end--;
-            return w_return_stringl(rt, start, end - start);
-        }
-        if(str[0] == LIST_DELIM)
-            str++;
-    }
-    return w_return_stringl(rt, "", 0);
-}
-
-/**
- * `LSET(list, n, value)`
- * :   Sets the `n`'th item in a list to `value`.
- */
-static int bif_lset(W_runtime *rt, int argc, W_value *argv) {
-    w_uint ctr = 0;
-    w_int n;
-    const char *list, *str, *val, *start;
-#if W_REENTRANT
-    char buffer1[W_STR_SIZE+1], buffer2[W_STR_SIZE+1];
-#endif
-    char cvt[W_STR_SIZE+1];
-
-    if(argc != 3 || !w_is_string(&argv[0]) || !w_is_number(&argv[1]))
-        return w_error("%u: LSET() expects a string, a number and a value argument", w_current_line(rt));
-    list = w_as_string_cvrt(rt, &argv[0], buffer2, sizeof(buffer2));
-    n = w_as_number(rt, &argv[1]);
-    val = w_as_string_cvrt(rt, &argv[2], cvt, sizeof cvt);
-    if(n <= 0)
-        return w_return_string(rt, list);
-    str = list;
-    for(;;) {
-        if(!str[0]) break;
-        start = str;
-        while(str[0] && str[0] != LIST_DELIM) str++;
-        ctr++;
-        if(ctr == n) {
-            size_t vlen = strlen(val);
-            size_t len = start - list;
-            if(len + vlen > sizeof(buffer1))
-                return w_error("%u: LADD() result is too long", w_current_line(rt));
-            memcpy(buffer1, list, len);
-            memcpy(buffer1 + len, val, vlen);
-            len += vlen;
-            vlen = strlen(str);
-            if(len + vlen > sizeof(buffer1))
-                return w_error("%u: LADD() result is too long", w_current_line(rt));
-            memcpy(buffer1 + len, str, vlen);
-            return w_return_stringl(rt, buffer1, len + vlen);
-        }
-        if(str[0] == LIST_DELIM)
-            str++;
-    }
-    return w_return_string(rt, list);
-}
-
-/**
- * `LADD(list, item...)`
- * :   Adds one or more `item`s to the end of a list.
- */
-static int bif_ladd(W_runtime *rt, int argc, W_value *argv) {
-    const char *str, *elem, delim[] = {LIST_DELIM, '\0'};
-#if W_REENTRANT
-    char buffer1[W_STR_SIZE+1], buffer2[W_STR_SIZE+1];
-#endif
-    char cvrt[W_STR_SIZE+1];
-    size_t alen, blen, len;
-    int i;
-
-    if(argc < 2 || !w_is_string(&argv[0]))
-        return w_error("%u: LADD() expects a string and items as arguments", w_current_line(rt));
-    str = w_as_string_cvrt(rt, &argv[0], buffer2, sizeof(buffer2));
-    alen = strlen(str);
-    if(alen > 0 && str[alen - 1] == LIST_DELIM)
-        alen--;
-    memcpy(buffer1, str, alen);
-
-    for(i = 1; i < argc; i++) {
-        elem = w_as_string_cvrt(rt, &argv[i], cvrt, sizeof cvrt);
-        while(isspace(elem[0])) elem++;
-        blen = strlen(elem);
-        while(blen > 0 && isspace(elem[blen - 1]))
-            blen--;
-
-        if(blen == 0 && i == argc-1) {
-            /* edge case for adding an empty item to the end */
-            elem = delim;
-            blen = 1;
-        }
-
-        len = alen + blen + 1;
-        if(len >= sizeof(buffer1))
-            return w_error("%u: LADD() result is too long", w_current_line(rt));
-
-        if(alen) {
-            buffer1[alen] = LIST_DELIM;
-            memcpy(buffer1 + alen + 1, elem, blen);
-            alen += blen + 1;
-        } else {
-            /* adding to empty list */
-            memcpy(buffer1, elem, blen);
-            alen = blen;
-        }
-        buffer1[alen] = '\0';
-    }
-
-    return w_return_stringl(rt, buffer1, len);
-}
-
-/**
- * `LDEL(list, n)`
- * :   Deletes the `n`'th item in a list.
- */
-static int bif_ldel(W_runtime *rt, int argc, W_value *argv) {
-    w_uint ctr = 0, len;
-    w_int n;
-    const char *list, *str, *start;
-#if W_REENTRANT
-    char buffer1[W_STR_SIZE+1], buffer2[W_STR_SIZE+1];
-#endif
-    if(argc != 2 || !w_is_string(&argv[0]) || !w_is_number(&argv[1]))
-        return w_error("%u: LDEL() expects a string and a number argument", w_current_line(rt));
-    list = w_as_string_cvrt(rt, &argv[0], buffer2, sizeof(buffer2));
-    n = w_as_number(rt, &argv[1]);
-    if(n <= 0)
-        return w_return_val(rt, &argv[0]);
-    for(str = list;;) {
-        if(!str[0]) break;
-        start = str;
-        while(str[0] && str[0] != LIST_DELIM) str++;
-        ctr++;
-        if(ctr == n) {
-            len = start - list;
-            memcpy(buffer1, list, len);
-            if(str[0])
-                strcpy(buffer1 + len, str + 1);
-            else
-                buffer1[len] = '\0';
-            assert(strlen(buffer1) < W_STR_SIZE);
-            return w_return_string(rt, buffer1);
-        }
-        if(str[0] == LIST_DELIM)
-            str++;
-    }
-    return w_return_val(rt, &argv[0]);
-}
-
-/**
- * `LFIND(list, value)`
- * :   Searches `list` for `value` and returns its index.
- *     Returns 0 if `value` is not in the list.
- */
-static int bif_lfind(W_runtime *rt, int argc, W_value *argv) {
-    w_uint ctr = 0;
-    const char *str, *start, *end, *val;
-#if W_REENTRANT
-    char buffer1[W_STR_SIZE+1], buffer2[W_STR_SIZE+1];
-#endif
-    if(argc != 2 || !w_is_string(&argv[0]))
-        return w_error("%u: LFIND() expects a string and a value argument", w_current_line(rt));
-    str = w_as_string_cvrt(rt, &argv[0], buffer1, sizeof(buffer1));
-    val = w_as_string_cvrt(rt, &argv[1], buffer2, sizeof(buffer2));
-    for(;;) {
-        if(!str[0]) break;
-        start = str;
-        while(str[0] && str[0] != LIST_DELIM) str++;
-        ctr++;
-
-        end = str;
-        while(start < end && isspace(start[0])) start++;
-        while(end - 1 > start && isspace(end[-1])) end--;
-
-        if(!strncmp(val, start, end-start))
-            return w_return_number(rt, ctr);
-
-        if(str[0] == LIST_DELIM)
-            str++;
-    }
-    return w_return_number(rt, 0);
-}
-
-/**
- * `LHEAD(list)`
- * :   Returns the first item (the _head_) of a list.
- */
-static int bif_lhead(W_runtime *rt, int argc, W_value *argv) {
-    const char *str, *start, *end;
-#if W_REENTRANT
-    char buffer2[W_STR_SIZE+1];
-#endif
-    if(argc != 1 || !w_is_string(&argv[0]))
-        return w_error("%u: LHEAD() expects a string argument", w_current_line(rt));
-    str = w_as_string_cvrt(rt, &argv[0], buffer2, sizeof(buffer2));
-    if(!str[0])
-        return w_return_stringl(rt, "", 0);
-
-    start = str;
-    while(str[0] && str[0] != LIST_DELIM) str++;
-    end = str;
-    while(start < end && isspace(start[0])) start++;
-    while(end - 1 > start && isspace(end[-1])) end--;
-    return w_return_stringl(rt, start, end-start);
-}
-
-/**
- * `LTAIL(list)`
- * :   Returns the remaining items of a list after the head has been removed (the _tail_).
- */
-static int bif_ltail(W_runtime *rt, int argc, W_value *argv) {
-    const char *str;
-#if W_REENTRANT
-    char buffer2[W_STR_SIZE+1];
-#endif
-    if(argc != 1 || !w_is_string(&argv[0]))
-        return w_error("%u: LTAIL() expects a string argument", w_current_line(rt));
-    str = w_as_string_cvrt(rt, &argv[0], buffer2, sizeof(buffer2));
-    if(!str[0])
-        return w_return_stringl(rt, "", 0);
-    while(str[0] && str[0] != LIST_DELIM) str++;
-    if(str[0] == LIST_DELIM)
-        str++;
-    return w_return_string(rt, str);
-}
-
-/**
  * ## Advanced Functions
  * These functions have access to internal mechanisms of the interpreter
  * and enables some advanced functionality.
@@ -4602,23 +4291,7 @@ void w_init_stdlib() {
     w_add_function("MATCH", bif_match);
     w_add_function("IIF", bif_iif);
     /*w_add_function("CALL", bif_call);*/
-    w_add_function("LLEN", bif_llen);
-    w_add_function("LGET", bif_lget);
-    w_add_function("LSET", bif_lset);
-    w_add_function("LADD", bif_ladd);
-    w_add_function("LDEL", bif_ldel);
-    w_add_function("LFIND", bif_lfind);
-    w_add_function("LHEAD", bif_lhead);
-    w_add_function("LTAIL", bif_ltail);
     w_add_function("GC", bif_gc);
     w_add_function("VSET", bif_vset);
     w_add_function("VGET", bif_vget);
 }
-
-/*
-TODO: perhaps an advanced library with access to some more functions...
-void w_init_advlib() {
-    w_add_function("SYSTEM", bif_system);
-    w_add_function("GETENV", bif_getenv);
-}
-*/

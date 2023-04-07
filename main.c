@@ -11,6 +11,27 @@
 /* defined in io.c */
 int register_io_funs(void);
 
+/**
+ * ## Additional Functions
+ *
+ * These additional functions are available in the standalone
+ * WTS interpreter.
+ *
+ * `SYSTEM(cmd)`
+ * :   Runs the shell command `cmd`.
+ *
+ *     It uses the `system()` function in the C standard library
+ *     so its exact behaviour is dependent on the particular
+ *     operating system.
+ *
+ * `GETENV(var)`
+ * :   Retrieves the value of the environment variable `var`.
+ *
+ */
+/* (they're declared at the bottom of this file) */
+static int bif_system(W_runtime *rt, int argc, W_value *argv);
+static int bif_getenv(W_runtime *rt, int argc, W_value *argv);
+
 static void usage(const char *name, FILE *f) {
     /* Why, yes, I did have fun with figlets. */
 
@@ -100,7 +121,12 @@ int main(int argc, char *argv[]) {
 
     srand(time(NULL));
     w_init_stdlib();
-    register_io_funs();
+    if(!register_io_funs()
+    || !w_add_function("SYSTEM", bif_system)
+    || !w_add_function("GETENV", bif_getenv)) {
+        w_error("Unable to register built-in functions");
+        return 1;
+    }
 
 #ifdef XKCD
     W_rand_fun = rand_xkcd;
@@ -222,4 +248,25 @@ int main(int argc, char *argv[]) {
 #endif
 
     return 0;
+}
+
+static int bif_system(W_runtime *rt, int argc, W_value *argv) {
+    const char *str;
+    if(argc == 0)
+        return w_return_number(rt, system(NULL));
+    if(argc != 1 || !w_is_string(&argv[0]))
+        return w_error("%u: SYSTEM() expects a string argument", w_current_line(rt));
+    str = w_as_string(rt, &argv[0]);
+    return w_return_number(rt, system(str));
+}
+
+static int bif_getenv(W_runtime *rt, int argc, W_value *argv) {
+    const char *env;
+    if(argc != 1 || !w_is_string(&argv[0]))
+        return w_error("%u: GETENV() expects a string argument", w_current_line(rt));
+    env = w_as_string(rt, &argv[0]);
+    env = getenv(env);
+    if(!env)
+        return w_return_string(rt, "");
+    return w_return_string(rt, env);
 }

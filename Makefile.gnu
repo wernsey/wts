@@ -6,7 +6,7 @@ endif
 
 thisfile = $(word $(words $(MAKEFILE_LIST)),$(MAKEFILE_LIST))
 
-CFLAGS=-Wall -Wextra
+CFLAGS=-Wall -Wextra -std=c89
 LDFLAGS=
 
 # Add your source files here:
@@ -47,7 +47,7 @@ io.o: io.c seqio.h
 
 docs: docs.md.html
 
-docs.md.html : wts.h wts.c io.c
+docs.md.html : wts.h wts.c main.c io.c
 	@echo Generating docs...
 	@echo '<meta charset="utf-8">' > $@
 	@awk '/\/\*\*/{sub(/\/\*\*[[:space:]]*/,"");incomment=1} incomment && /\*\//{incomment=0;sub(/[[:space:]]*\*\/.*/,"");print} incomment && /^[[:space:]]*\*/{sub(/^[[:space:]]*\*[[:space:]]?/,""); print}' $^ >> $@

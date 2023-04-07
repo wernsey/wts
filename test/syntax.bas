@@ -1,4 +1,17 @@
+# This is a comment
+
+# Calling a built-in procedure
+PRINT("Hello World")
+
+# The parenthesis are optional if you call a procedure
+# at the statement level, so this is equivalent:
+PRINT "Hello World"
+
+# Just be careful: The parenthesis are required at
+# the expression level.
+
 PRINT "`IF` statements"
+
 A = input("Input a number:")
 
 # Regular form of the IF statement:
@@ -41,7 +54,6 @@ DO
     A = A-1
     PRINT "A is ", A
 LOOP UNTIL A = 0
-
 
 PRINT "`BREAK` and `CONTINUE` statements:"
 A = 0
@@ -116,5 +128,14 @@ SELECT INPUT()
         PRINT "Default option"
 END # Alternatively, `END SELECT`
 LOOP
+
+# Declaring a procedure:
+proc fac(X)
+    if x <= 1 then return 1
+    return X * fac(X-1)
+end proc
+
+# Calling a procedure:
+print fac(6)
 
 PRINT "fin"
