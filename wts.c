@@ -7,7 +7,8 @@ WTS - What The Script!?
 /**
  * # TODOs and Ideas
  *
- *  [ ] I need to restore the `w_call()` API function to call script procs from a C program.
+ *  [ ] I need to restore the `w_gosub()` API function to call script procs from a C program.
+ *      I intend to rename it to `w_call()`.
  *      * It needs to be able to handle multiple args, so I suggest
  *        `int w_call(W_runtime *rt, int nargs, ...)`
  *      * How would you deal with array and dict arguments?
@@ -31,6 +32,13 @@ WTS - What The Script!?
  *      * `SORT(A)` that sorts the array by values.
  *      * `REVERSE(A)` reverses all the items in an array.
  *      * ~~`HEAD()` and `TAIL()` - same as the list functions.~~
+ *  [ ] The old version used to work under Amiga when it was compiled with Aztec C, but now...
+ *      * It compiles, but running programs breaks in certain ways
+ *      * I should decide if I'm going to fix it...
+ *        * (A place to start may be with the hack I had to do in `struct HeapArray` to get
+ *          it compiling)
+ *      * ...but at this point removing Aztec C support is not off the table.
+ *      * At least the VBCC build still works...
  *  [x] Actually, I need a `int w_value_cmp(W_value A, W_value B)` function that basically
  *      has the same semantics as `strcmp()` - I can use that in abovementioned `FIND(A)`
  *      and `SORT(A)` functions, use it for comparison operators in the VM, and use it for
@@ -122,6 +130,8 @@ int snprintf(char * s, size_t n, const char * format, ...);
 int vsnprintf(char * s, size_t n, const char * format, va_list arg);
 #endif
 
+static int my_stricmp(const char *p, const char *q);
+
 int w_debug_info = 1;
 
 int (*W_rand_fun)() = rand;
@@ -133,17 +143,6 @@ static struct function {
     W_function fun;
 } functions[MAX_FUNCTIONS];
 static w_uint num_functions = 0;
-
-int w_add_function(const char *name, W_function fun) {
-    struct function *f;
-    assert(num_functions < MAX_FUNCTIONS);
-    if(num_functions == MAX_FUNCTIONS)
-        return 0;
-    f = &functions[num_functions++];
-    f->name = name;
-    f->fun = fun;
-    return 1;
-}
 
 /* Header data in the bytecode */
 typedef struct W_bytecode_header {
@@ -177,46 +176,6 @@ static void default_print_fun(const char *str) {
     fflush(stdout);
 }
 W_output_fun w_print_fun = default_print_fun;
-
-int w_printf(const char *fmt, ...) {
-#if W_REENTRANT
-    char buffer1[W_STR_SIZE+1];
-#endif
-    va_list arg;
-    va_start(arg, fmt);
-#ifdef NO_SNPRINTF
-    vsprintf(buffer1, fmt, arg);
-#else
-    vsnprintf(buffer1, sizeof buffer1, fmt, arg);
-#endif
-    va_end(arg);
-    assert(strlen(buffer1) <= 256);
-    w_print_fun(buffer1);
-    return 0;
-}
-
-int w_error(const char *fmt, ...) {
-#if W_REENTRANT
-    char buffer1[W_STR_SIZE+1];
-#endif
-    va_list arg;
-    va_start(arg, fmt);
-#ifdef NO_SNPRINTF
-    vsprintf(buffer1, fmt, arg);
-#else
-    vsnprintf(buffer1, sizeof buffer1, fmt, arg);
-#endif
-    va_end(arg);
-    assert(strlen(buffer1) <= W_STR_SIZE);
-    w_error_fun(buffer1);
-    return 0;
-}
-
-/* Case insensitive strcmp() */
-static int my_stricmp(const char *p, const char *q) {
-    for(;*p && tolower(*p) == tolower(*q); p++, q++);
-    return tolower(*p) - tolower(*q);
-}
 
 enum TokenType {
     TT_ERROR = -1,
@@ -719,15 +678,17 @@ static int get_token(Parser *parser) {
 #define peek(P, s) ((P)->token == (s))
 
 static int next_sym(Parser *parser) {
+	int l = parser->clexeme;
     parser->last_token = parser->token;
     parser->prev_line = parser->line;
     parser->last_fun = parser->fun_index;
 
     parser->token = get_token(parser);
 
-    parser->len = parser->llen[parser->clexeme];
+    parser->len = parser->llen[l];
     parser->clexeme = (parser->clexeme + 1) & 0x1;
-    parser->llen[parser->clexeme] = parser->lpos;
+    l = parser->clexeme;
+	parser->llen[l] = parser->lpos;
     parser->lexeme = parser->lexemes[parser->clexeme];
 
     return parser->token;
@@ -972,23 +933,18 @@ static void fix_breaks_and_continues(Parser *parser, w_ptr bdest, w_ptr cdest) {
  * args =  expr { "," expr }
  */
 static int parse_stmt(Parser *parser) {
-    w_ptr a = 0, a2, name;
+    w_ptr a = 0, a2;
     destinations breaks, continues;
     w_uint pushop, popop;
 
     w_ptr ends[MAX_CASES], nends = 0;
 
     if(accept(parser, TT_ID)) {
-        if(peek(parser, '[') || peek(parser, '=')) {
+        if(peek(parser, '[')) {
             a = take_variable(parser, parser->lexeme, &pushop, &popop);
             if(a == EMIT_ERROR) return 0;
-        } else {
-            name = intern_string(parser, parser->lexeme, parser->len);
-            if(name == EMIT_ERROR) return 0;
-        }
-
-        if(accept(parser, '[')) {
             EMIT_PTR(parser, pushop, a);
+            if(!accept(parser,'[')) return 0;
             if(!parse_expr(parser)) return 0;
             if(!expect(parser, ']')) return 0;
             while(accept(parser, '[')) {
@@ -999,14 +955,17 @@ static int parse_stmt(Parser *parser) {
             if(!expect(parser, '=')) return 0;
             if(!parse_expr(parser)) return 0;
             EMIT(parser, I_ASET);
-        } else if(accept(parser, '=')) {
+        } else if(peek(parser, '=')) {
+            a = take_variable(parser, parser->lexeme, &pushop, &popop);
+            if(a == EMIT_ERROR) return 0;
+            if(!accept(parser,'=')) return 0;
             if(!parse_expr(parser)) return 0;
             EMIT_PTR(parser, popop, a);
         } else {
             w_uint nargs = 0, opcode = I_CALL;
-            w_ptr proc_ptr;
             W_proc *proc;
-
+            w_ptr proc_ptr, name = intern_string(parser, parser->lexeme, parser->len);
+            if(name == EMIT_ERROR) return 0;
             if(!peek(parser, TT_NEWLINE) && !peek(parser, TT_EOF)) {
                 /* You don't need parens around the args in
                 statement level function calls */
@@ -1509,24 +1468,22 @@ static int parse_value(Parser *parser) {
     w_ptr a, name;
     w_uint pushop, popop;
     if(accept(parser, TT_ID)) {
-        if(peek(parser, '('))
-            name = intern_string(parser, parser->lexeme, parser->len);
-        else {
+        if(peek(parser, '[')) {
             a = take_variable(parser, parser->lexeme, &pushop, &popop);
             if(a == EMIT_ERROR) return 0;
-        }
-        if(peek(parser, '[')) {
             EMIT_PTR(parser, pushop, a);
             while(accept(parser, '[')) {
                 if(!parse_expr(parser)) return 0;
                 if(!expect(parser, ']')) return 0;
                 EMIT(parser, I_AGET);
             }
-        } else if(accept(parser, '(')) {
+        } else if(peek(parser, '(')) {
             w_uint nargs = 0, opcode = I_CALL;
             w_ptr proc_ptr;
             W_proc *proc;
+            name = intern_string(parser, parser->lexeme, parser->len);
             if(name == EMIT_ERROR) return 0;
+            if(!accept(parser, '(')) return 0;
             if(!accept(parser, ')')) {
                 while(1) {
                     if(!parse_expr(parser)) return 0;
@@ -1563,6 +1520,8 @@ static int parse_value(Parser *parser) {
             EMIT_OPR(parser, I_PUSHG, 0);
 
         } else {
+            a = take_variable(parser, parser->lexeme, &pushop, &popop);
+            if(a == EMIT_ERROR) return 0;
             /* TODO: Maybe if it turns out that there's a proc with the
             same name we should give the user an error, because they
             might be omitting the '()' when invoking the procedure */
@@ -1857,6 +1816,46 @@ static int file_input_get_char(void *data) {
 
 int w_compile_file(W_bytecode *bc, FILE *file) {
     return w_compile_custom(bc, file_input_get_char, file);
+}
+
+int w_printf(const char *fmt, ...) {
+#if W_REENTRANT
+    char buffer1[W_STR_SIZE+1];
+#endif
+    va_list arg;
+    va_start(arg, fmt);
+#ifdef NO_SNPRINTF
+    vsprintf(buffer1, fmt, arg);
+#else
+    vsnprintf(buffer1, sizeof buffer1, fmt, arg);
+#endif
+    va_end(arg);
+    assert(strlen(buffer1) <= 256);
+    w_print_fun(buffer1);
+    return 0;
+}
+
+int w_error(const char *fmt, ...) {
+#if W_REENTRANT
+    char buffer1[W_STR_SIZE+1];
+#endif
+    va_list arg;
+    va_start(arg, fmt);
+#ifdef NO_SNPRINTF
+    vsprintf(buffer1, fmt, arg);
+#else
+    vsnprintf(buffer1, sizeof buffer1, fmt, arg);
+#endif
+    va_end(arg);
+    assert(strlen(buffer1) <= W_STR_SIZE);
+    w_error_fun(buffer1);
+    return 0;
+}
+
+/* Case insensitive strcmp() */
+static int my_stricmp(const char *p, const char *q) {
+    for(;*p && tolower(*p) == tolower(*q); p++, q++);
+    return tolower(*p) - tolower(*q);
 }
 
 static void out_string(const char *s) {
@@ -2299,7 +2298,11 @@ It's not the end of the world, but I'd like to know why. */
 typedef struct HeapArray {
     HeapObj obj;
     w_uint  dim;
-    W_value values[];
+#if defined(AZTEC_C)
+    W_value elements[1];
+#else
+    W_value elements[];
+#endif
 } HeapArray;
 
 typedef struct HeapCons {
@@ -2396,7 +2399,7 @@ static void mark_value(W_runtime *rt, W_value *val) {
 #if DEBUG_GC
             w_printf(" * Visiting array element [%d]:\n", i);
 #endif
-            mark_value(rt, &arr->values[i]);
+            mark_value(rt, &arr->elements[i]);
         }
     } else if(val->type == WV_CONS) {
         HeapCons *cons = REAL_ADDR(rt->ram, val->v.ap);
@@ -2502,7 +2505,7 @@ static unsigned int garbage_collect(W_runtime *rt) {
 #if DEBUG_GC
                     w_printf(" * Visiting array element [%d]:\n", i);
 #endif
-                    update_pointer(rt, &arr->values[i]);
+                    update_pointer(rt, &arr->elements[i]);
                 }
             } else if(obj->type == HO_DICT) {
                 HeapDict *dic = (HeapDict *)obj;
@@ -2597,7 +2600,7 @@ static w_ptr dim(W_runtime *rt, w_uint capacity) {
     array = REAL_ADDR(rt->ram, ap);
     array->dim = capacity;
     for(index = 0; index < capacity; index++) {
-        W_value *var = &array->values[index];
+        W_value *var = &array->elements[index];
         var->type = WV_NUM;
         var->v.n = 0;
     }
@@ -2617,7 +2620,7 @@ W_value *w_array_get(W_runtime *rt, W_value *arrayv, int elem) {
     array = REAL_ADDR(rt->ram, arrayv->v.ap);
     if(elem < 0 || elem > array->dim)
         return NULL;
-    return &array->values[elem];
+    return &array->elements[elem];
 }
 
 static w_ptr dict(W_runtime *rt, w_uint icapacity) {
@@ -2683,14 +2686,14 @@ static W_value *find_hash_element(W_runtime *rt, HeapDict *dict, const char *key
     buckets = REAL_ADDR(rt->ram, dict->buckets.v.ap);
 
     H = hash(key);
-    val = &buckets->values[(H++) & (buckets->dim - 1)];
+    val = &buckets->elements[(H++) & (buckets->dim - 1)];
     while(val->type == WV_CONS) {
         HeapCons *cons = REAL_ADDR(rt->ram, val->v.ap);
         W_value *car = &cons->car;
         const char *ikey = w_as_string(rt, car);
         if(!strcmp(key, ikey))
             return val;
-        val = &buckets->values[(H++) & (buckets->dim - 1)];
+        val = &buckets->elements[(H++) & (buckets->dim - 1)];
     }
     return NULL;
 }
@@ -2735,16 +2738,16 @@ static int rehash(W_runtime *rt, W_value *dictv) {
     /* printf("Rehashing: %d -> %d\n", buckets->dim, new_buckets->dim); */
 
     for(i = 0; i < buckets->dim; i++) {
-        W_value *val = &buckets->values[i];
+        W_value *val = &buckets->elements[i];
         if(val->type == WV_CONS) {
             HeapCons *cons = REAL_ADDR(rt->ram, val->v.ap);
             W_value *car = &cons->car;
             const char *key = w_as_string(rt, car);
             w_uint H = hash(key);
 
-            W_value *bucket = &new_buckets->values[(H++) & (new_buckets->dim - 1)];
+            W_value *bucket = &new_buckets->elements[(H++) & (new_buckets->dim - 1)];
             while(bucket->type == WV_CONS) {
-                bucket = &new_buckets->values[(H++) & (new_buckets->dim - 1)];
+                bucket = &new_buckets->elements[(H++) & (new_buckets->dim - 1)];
             }
             bucket->type = WV_CONS;
             bucket->v.ap = val->v.ap;
@@ -2822,9 +2825,9 @@ static int dict_put(W_runtime *rt, W_value *dictv, W_value *keyv, W_value *val) 
         cons->car = *keyv;
         cons->cdr = *val;
 
-        bucket = &buckets->values[(H++) & (buckets->dim - 1)];
+        bucket = &buckets->elements[(H++) & (buckets->dim - 1)];
         while(bucket->type == WV_CONS) {
-            bucket = &buckets->values[(H++) & (buckets->dim - 1)];
+            bucket = &buckets->elements[(H++) & (buckets->dim - 1)];
         }
         bucket->type = WV_CONS;
         bucket->v.ap = consv->v.ap;
@@ -2845,16 +2848,16 @@ static W_value *dict_next(W_runtime *rt, HeapDict *dict, const char *key) {
 
     if(key) {
         H = hash(key) & (buckets->dim - 1);
-        val = &buckets->values[H];
+        val = &buckets->elements[H];
         cons = REAL_ADDR(rt->ram, val->v.ap);
         car = &cons->car;
         ikey = w_as_string(rt, car);
         while(strcmp(key, ikey)) {
-            val = &buckets->values[H];
+            val = &buckets->elements[H];
             if(val->type != WV_CONS)
                 return NULL;
             H = (H + 1) & (buckets->dim - 1);
-            val = &buckets->values[H];
+            val = &buckets->elements[H];
             cons = REAL_ADDR(rt->ram, val->v.ap);
             car = &cons->car;
             ikey = w_as_string(rt, car);
@@ -2862,11 +2865,11 @@ static W_value *dict_next(W_runtime *rt, HeapDict *dict, const char *key) {
         if(++H >= buckets->dim)
             return NULL;
     }
-    val = &buckets->values[H];
+    val = &buckets->elements[H];
     while(val->type != WV_CONS) {
         if(++H >= buckets->dim)
             return NULL;
-        val = &buckets->values[H];
+        val = &buckets->elements[H];
     }
     cons = REAL_ADDR(rt->ram, val->v.ap);
     return &cons->car;
@@ -3272,7 +3275,7 @@ static int run(W_runtime *rt, w_ptr pc) {
                     index = w_as_number(rt, &stack[rt->sp-2]);
                     if(index <= 0 || index > array->dim)
                         return w_error("%u: array index out of bounds", find_line(rt, pc));
-                    var = &array->values[index - 1];
+                    var = &array->elements[index - 1];
                     val = &stack[rt->sp-1];
                     var->type = val->type;
                     var->v = val->v;
@@ -3292,7 +3295,7 @@ static int run(W_runtime *rt, w_ptr pc) {
                     index = w_as_number(rt, &stack[rt->sp-1]);
                     if(index <= 0 || index > array->dim)
                         return w_error("%u: array index out of bounds", find_line(rt, pc));
-                    var = &array->values[index - 1];
+                    var = &array->elements[index - 1];
                     rt->sp -= 2;
                     stack[rt->sp] = *var;
                     rt->sp++;
@@ -3428,7 +3431,7 @@ void show_value(W_runtime *rt, W_value *val) {
         HeapArray *array = REAL_ADDR(rt->ram, val->v.ap);
         w_print_fun("[");
         for(i = 0; i < array->dim; i++) {
-            show_value(rt, &array->values[i]);
+            show_value(rt, &array->elements[i]);
             w_print_fun(", ");
         }
         w_print_fun("]");
@@ -3437,7 +3440,7 @@ void show_value(W_runtime *rt, W_value *val) {
         HeapArray *array = REAL_ADDR(rt->ram, dic->buckets.v.ap);
         w_print_fun("{");
         for(i = 0; i < array->dim; i++) {
-            val = &array->values[i];
+            val = &array->elements[i];
             if(val->type == WV_CONS) {
                 HeapCons *cons = REAL_ADDR(rt->ram, val->v.ap);
                 show_value(rt, &cons->car);
@@ -3478,7 +3481,7 @@ int w_show_variables(W_runtime *rt) {
             array = REAL_ADDR(rt->ram, val->v.ap);
             w_printf("%-16s DIM[%d] = [", vname, array->dim);
             for(i = 0; i < array->dim; i++) {
-                val = &array->values[i];
+                val = &array->elements[i];
                 show_value(rt, val);
                 w_print_fun(", ");
             }
@@ -3488,7 +3491,7 @@ int w_show_variables(W_runtime *rt) {
             HeapArray *array = REAL_ADDR(rt->ram, dic->buckets.v.ap);
             w_printf("%-16s DICT = {", vname, array->dim);
             for(i = 0; i < array->dim; i++) {
-                val = &array->values[i];
+                val = &array->elements[i];
                 if(val->type == WV_CONS) {
                     HeapCons *cons = REAL_ADDR(rt->ram, val->v.ap);
                     show_value(rt, &cons->car);
@@ -3669,6 +3672,17 @@ int w_return_string(W_runtime *rt, const char *str) {
     return w_return_stringl(rt, str, strlen(str));
 }
 
+int w_add_function(const char *name, W_function fun) {
+    struct function *f;
+    assert(num_functions < MAX_FUNCTIONS);
+    if(num_functions == MAX_FUNCTIONS)
+        return 0;
+    f = &functions[num_functions++];
+    f->name = name;
+    f->fun = fun;
+    return 1;
+}
+
 /**
  * # Standard functions
  *
@@ -3724,7 +3738,7 @@ static int bif_redim(W_runtime *rt, int argc, W_value *argv) {
     arrayOut = REAL_ADDR(rt->ram, rt->variables[0].v.ap);
 
     if(n > arrayIn->dim) n = arrayIn->dim;
-    memcpy(arrayOut->values, arrayIn->values, n * sizeof arrayIn->values[0]);
+    memcpy(arrayOut->elements, arrayIn->elements, n * sizeof arrayIn->elements[0]);
 
     return 1;
 }
