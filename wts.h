@@ -289,6 +289,8 @@ int w_set_variable_stringl(W_runtime *rt, const char *name, const char *str, uns
 int w_set_variable_string(W_runtime *rt, const char *name, const char *str);
 int w_set_variable_number(W_runtime *rt, const char *name, w_int num);
 
+int w_value_cmp(W_runtime *rt, W_value *p, W_value *q);
+
 /**
  * ## Adding functions to the interpreter
  * These functions can be used to add _built-in functions_ to the interpreter that
@@ -377,6 +379,11 @@ int w_is_string(W_value *val);
 int w_is_number(W_value *val);
 int w_is_array(W_value *val);
 int w_is_dict(W_value *val);
+
+/* TODO: documentation...
+The API itself might need some thinking */
+int w_array_len(W_runtime *rt, W_value *arrayv);
+W_value *w_array_get(W_runtime *rt, W_value *arrayv, int elem);
 
 /**
  * ### Setting the return value

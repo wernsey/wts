@@ -7,15 +7,6 @@ WTS - What The Script!?
 /**
  * # TODOs and Ideas
  *
- *  [x] Now that the call stack is sorted, actually implement function args and
- *      local variables.
- *  [x] Zero out all the local variables in the RSRV instruction
- *  [x] The `PUSHFP` and `RSRV` instructions can be combined, since they're always used
- *      together, and only `RSRV` takes an operand.
- *      * I suggest `ENTER` as the name.
- *      [x] Then rename `PUSHBP` to `SAVEBP` because it's a bit different from the other
- *        PUSH instructions.
- *  [x] I should support the syntax `LOCAL var = expr`
  *  [ ] I need to restore the `w_call()` API function to call script procs from a C program.
  *      * It needs to be able to handle multiple args, so I suggest
  *        `int w_call(W_runtime *rt, int nargs, ...)`
@@ -31,8 +22,6 @@ WTS - What The Script!?
  *        of the YIELDED state.
  *  [ ] You should be able to tell the interpreter to *YIELD* after a certain number of
  *      instructions for the case where a haywire script goes into an infinite loop.
- *  [x] Get rid of the list functions, `LLEN()` through `LTAIL()`. They were delightfully
- *      eccentric when I first added them, but a bit redundant now that we have arrays.
  *  [ ] Do we need some Array functions?
  *      * `FIND(A, item)` that returns the index of `item` if it's in `A`, 0 otherwise.
  *        Can we make it find the key if `A` is a dict?
@@ -42,12 +31,12 @@ WTS - What The Script!?
  *      * `SORT(A)` that sorts the array by values.
  *      * `REVERSE(A)` reverses all the items in an array.
  *      * ~~`HEAD()` and `TAIL()` - same as the list functions.~~
- *  [ ] Actually, I need a `int w_value_cmp(W_value A, W_value B)` function that basically
+ *  [x] Actually, I need a `int w_value_cmp(W_value A, W_value B)` function that basically
  *      has the same semantics as `strcmp()` - I can use that in abovementioned `FIND(A)`
  *      and `SORT(A)` functions, use it for comparison operators in the VM, and use it for
  *      the key comparison function in the hash tables. It will ensure that value comparisons
  *      are consistent throughout.
- *  [ ] If `MIN()` or `MAX()` are called with a single array argument, it should return the
+ *  [x] If `MIN()` or `MAX()` are called with a single array argument, it should return the
  *      smallest/largest value in the array.
  *      * It could also use this abovementioned `w_value_cmp()` function to do the comparison.
  *  [ ] I wonder how difficult it could be to turn into an [Actually Portable Executable][ape].
@@ -528,12 +517,7 @@ static w_ptr intern_string(Parser *parser, const char *str, unsigned char len) {
 
 /* Emit an opcode, but reserve space for a WORD_OPERAND.
 The address of the operand is stored in `addrvar` */
-#define EMIT_RESERVE(P, opcode, addrvar)    do{               \
-                w_ptr addr = P->ncode;                        \
-                EMIT(P, opcode);                              \
-                *((w_ptr *)(P->code + addr)) |= WORD_OPERAND; \
-                addrvar = P->ncode;                           \
-                EMIT(P, I_NOP); } while(0)
+#define EMIT_RESERVE(P, opcode, addrvar)    do{ w_ptr addr = P->ncode;  EMIT(P, opcode); *((w_ptr *)(P->code + addr)) |= WORD_OPERAND;  addrvar = P->ncode;  EMIT(P, I_NOP); } while(0)
 /* Sets the operand of an instruction previously emitted with EMIT_RESERVE */
 #define SET_OPERAND(P, addrvar, operand)    do{*((w_ptr *)(P->code + (addrvar))) = operand;}while(0)
 
@@ -1512,9 +1496,11 @@ static int parse_unary(Parser *parser) {
  *      | ID "(" [args] ")"
  *      | FUNCTION "(" [args] ")"
  *      | "(" expr ")"
+ *      | array
  *      | dictionary
  *      | literal
  *
+ * array = "[" expr { "," expr } "]"
  * dictionary = "{" [ [NL] key ":" expr { "," [NL] key ":" expr} [","] ] "}"
  *
  * key = INT | STRING
@@ -1618,9 +1604,9 @@ static int parse_value(Parser *parser) {
                 if(!parse_expr(parser)) return 0;
                 EMIT(parser, I_ASET);
             } while(accept(parser, ','));
+            if(!expect(parser, ']')) return 0;
         }
         *((w_ptr *)(parser->code + pos)) = elems;
-        if(!expect(parser, ']')) return 0;
     } else if(accept(parser, '{')) {
         w_uint elems = 0, size = 8;
         w_ptr pos = parser->ncode;
@@ -2618,6 +2604,22 @@ static w_ptr dim(W_runtime *rt, w_uint capacity) {
     return ap;
 }
 
+int w_array_len(W_runtime *rt, W_value *arrayv) {
+    HeapArray *array;
+    if(arrayv->type != WV_ARR) return 0;
+    array = REAL_ADDR(rt->ram, arrayv->v.ap);
+    return array->dim;
+}
+
+W_value *w_array_get(W_runtime *rt, W_value *arrayv, int elem) {
+    HeapArray *array;
+    if(arrayv->type != WV_ARR) return 0;
+    array = REAL_ADDR(rt->ram, arrayv->v.ap);
+    if(elem < 0 || elem > array->dim)
+        return NULL;
+    return &array->values[elem];
+}
+
 static w_ptr dict(W_runtime *rt, w_uint icapacity) {
     HeapDict *dic;
     w_ptr ap, aap;
@@ -2927,6 +2929,53 @@ int w_init_runtime(W_runtime *rt, W_bytecode *bc) {
     return 1;
 }
 
+int w_value_cmp(W_runtime *rt, W_value *p, W_value *q) {
+#if W_REENTRANT
+    char buffer1[W_STR_SIZE+1], buffer2[W_STR_SIZE+1];
+#endif
+    if(p->type == WV_NUM) {
+        w_int b = w_as_number(rt, q);
+        w_int a = w_as_number(rt, p);
+        return a - b;
+    } else {
+        const char *a, *b;
+        b = w_as_string_cvrt(rt, q, buffer1, sizeof buffer1);
+        a = w_as_string_cvrt(rt, p, buffer2, sizeof buffer2);
+        return strcmp(a,b);
+    }
+}
+
+static int str_cat(W_runtime *rt, W_value *p, W_value *q, W_value *out) {
+#if W_REENTRANT
+    char buffer1[W_STR_SIZE+1], buffer2[W_STR_SIZE+1];
+#endif
+    const char *a, *b;
+    char *c;
+    size_t alen, blen, len;
+    /* Note to self: If p and q are WV_DSTRs then they are
+    copied to the respective buffers. It is not ideal, but
+    it ensures that `a` and `b` are not scrambled were a
+    garbage collection to occur in the rt_alloc() below. */
+    b = w_as_string_cvrt(rt, q, buffer1, sizeof buffer1);
+    a = w_as_string_cvrt(rt, p, buffer2, sizeof buffer2);
+
+    alen = strlen(a);
+    blen = strlen(b);
+    len = alen + blen;
+
+    if(len >= sizeof(buffer2))
+        return w_error("%u: result of concatenation too long", find_line(rt, rt->pc));
+
+    out->v.sp = rt_alloc(rt, HO_STRING, len + 1);
+    if(!out->v.sp) return 0;
+    out->type = WV_DSTR;
+    c = CHAR_PTR(out->v.sp);
+    memcpy(c, a, alen);
+    memcpy(c + alen, b, blen);
+    c[len] = '\0';
+    return 1;
+}
+
 static int valid_operand(W_value *v) {
     return !(v->type == WV_ARR || v->type == WV_CONS || v->type == WV_DICT);
 }
@@ -2941,12 +2990,6 @@ static int run(W_runtime *rt, w_ptr pc) {
 
 #ifndef NDEBUG
     w_uint start_sp = rt->sp;
-#endif
-
-#if W_REENTRANT
-    char cvt1[W_STR_SIZE+1], cvt2[W_STR_SIZE+1];
-#else
-    static char cvt1[W_STR_SIZE+1], cvt2[W_STR_SIZE+1];
 #endif
 
     assert(rt->ncode > 0);
@@ -3174,36 +3217,11 @@ static int run(W_runtime *rt, w_ptr pc) {
             } break;
             case I_CAT :
             {
-                const char *a, *b;
-                size_t alen, blen, len;
-                assert(rt->sp >= 2);
-
                 if(!valid_operand(&stack[rt->sp - 1]) || !valid_operand(&stack[rt->sp - 2]))
                     return w_error("%u: Invalid operand for concatenation", find_line(rt, pc));
-
-                b = w_as_string_cvrt(rt, &stack[rt->sp-1], cvt1, sizeof cvt1);
-                a = w_as_string_cvrt(rt, &stack[rt->sp-2], cvt2, sizeof cvt2);
-                rt->sp -= 2;
-
-                alen = strlen(a);
-                blen = strlen(b);
-                len = alen + blen;
-
-                if(len >= sizeof(cvt2))
-                    return w_error("%u: result of concatenation too long", find_line(rt, pc));
-
-                if(a != cvt2)
-                    memcpy(cvt2, a, alen);
-                memcpy(cvt2 + alen, b, blen);
-                cvt2[len] = '\0';
-                assert(strlen(cvt2) == len);
-
-                stack[rt->sp].v.sp = rt_alloc(rt, HO_STRING, len + 1);
-                stack[rt->sp].type = WV_DSTR;
-                if(!stack[rt->sp].v.sp) return 0;
-                strcpy(CHAR_PTR(stack[rt->sp].v.sp), cvt2);
-
-                rt->sp++;
+                if(!str_cat(rt, &stack[rt->sp - 2], &stack[rt->sp - 1], &stack[rt->sp - 2]))
+                    return 0;
+                rt->sp--; /* popped 2 then pushed 1 */
             } break;
 
             case I_CMPEQ :
@@ -3215,25 +3233,12 @@ static int run(W_runtime *rt, w_ptr pc) {
 
                 if(!valid_operand(&stack[rt->sp - 1]) || !valid_operand(&stack[rt->sp - 2]))
                     return w_error("%u: Invalid operand for comparison", find_line(rt, pc));
-
-                if(stack[rt->sp - 2].type == WV_NUM) {
-                    w_int b = w_as_number(rt, &stack[--rt->sp]);
-                    w_int a = w_as_number(rt, &stack[--rt->sp]);
-                    switch(opcode) {
-                        case I_CMPEQ : c = a == b; break;
-                        case I_CMPLT : c = a < b; break;
-                        case I_CMPLE : c = a <= b; break;
-                    }
-                } else {
-                    const char *a, *b;
-                    b = w_as_string_cvrt(rt, &stack[rt->sp-1], cvt1, sizeof cvt1);
-                    a = w_as_string_cvrt(rt, &stack[rt->sp-2], cvt2, sizeof cvt2);
-                    rt->sp -= 2;
-                    switch(opcode) {
-                        case I_CMPEQ : c = !strcmp(a,b); break;
-                        case I_CMPLT : c = strcmp(a,b) < 0; break;
-                        case I_CMPLE : c = strcmp(a,b) <= 0; break;
-                    }
+                c = w_value_cmp(rt, &stack[rt->sp - 2], &stack[rt->sp - 1]);
+                rt->sp -= 2;
+                switch(opcode) {
+                    case I_CMPEQ : c = c == 0; break;
+                    case I_CMPLT : c = c < 0; break;
+                    case I_CMPLE : c = c <= 0; break;
                 }
                 stack[rt->sp].type = WV_NUM;
                 stack[rt->sp].v.n = c;
@@ -3289,8 +3294,7 @@ static int run(W_runtime *rt, w_ptr pc) {
                         return w_error("%u: array index out of bounds", find_line(rt, pc));
                     var = &array->values[index - 1];
                     rt->sp -= 2;
-                    stack[rt->sp].type = var->type;
-                    stack[rt->sp].v = var->v;
+                    stack[rt->sp] = *var;
                     rt->sp++;
                 } else if(var->type == WV_DICT) {
                     var = dict_get(rt, var, &stack[rt->sp-1]);
@@ -3299,8 +3303,7 @@ static int run(W_runtime *rt, w_ptr pc) {
                         return w_error("%u: key not found in dict", find_line(rt, pc));
                     } else {
                         rt->sp -= 2;
-                        stack[rt->sp].type = var->type;
-                        stack[rt->sp].v = var->v;
+                        stack[rt->sp] = *var;
                         rt->sp++;
                     }
                 } else
@@ -3411,6 +3414,9 @@ int w_gosub(W_runtime *rt, const char *sub) {
 }
 
 void show_value(W_runtime *rt, W_value *val) {
+#if W_REENTRANT
+    char buffer1[W_STR_SIZE+1];
+#endif
     int i;
     if(val->type == WV_NUM) {
         w_printf("%d", w_as_number(rt, val));
@@ -3595,11 +3601,11 @@ const char *w_as_string_cvrt(W_runtime *rt, W_value *val, char buffer[], unsigne
 #endif
         return REAL_ADDR(rt->meta, val->v.sp);
     case WV_DSTR:
-        assert(val->type == WV_DSTR); /* We don't expect anything else... */
         strncpy(buffer, CHAR_PTR(val->v.sp), bufsize-1);
         buffer[bufsize-1] = '\0';
         return buffer;
     default:
+        /* array/dict... */
         buffer[0] = '\0';
         return buffer;
     }
@@ -3791,33 +3797,66 @@ static int bif_iif(W_runtime *rt, int argc, W_value *argv) {
 */
 
 /**
- * `MIN(v1,v2,v3,...)`
- * :   Returns the smallest value among its arguments `v1`, `v2`, `v3`, etc
+ * `MIN(A)` or `MIN(v1,v2,v3,...)`
+ * :    If the first argument is an array, it returns the smallest
+ *      value in the array.
+ *
+ *      Otherwise, returns the smallest value among its arguments `v1`, `v2`, `v3`, etc
  */
 static int bif_min(W_runtime *rt, int argc, W_value *argv) {
-    int i;
-    w_int min = 0x7FFF, n;
-    for(i = 0; i < argc; i++) {
-        n = w_as_number(rt, &argv[i]);
-        if(n < min)
-            min = n;
+    int i, len;
+    W_value *min_val;
+    if(argc < 1)
+        return w_return_number(rt, 0);
+    if(w_is_array(&argv[0])) {
+        len = w_array_len(rt, &argv[0]);
+        min_val = w_array_get(rt, &argv[0], 0);
+        if(len == 0) return w_return_number(rt, 0);
+        for(i = 1; i < len; i++) {
+            W_value *value = w_array_get(rt, &argv[0], i);
+            if(w_value_cmp(rt, value, min_val) < 0)
+                min_val = value;
+        }
+    } else {
+        min_val = &argv[0];
+        for(i = 1; i < argc; i++) {
+            if(w_value_cmp(rt, &argv[i], min_val) < 0)
+                min_val = &argv[i];
+        }
     }
-    return w_return_number(rt, min);
+    return w_return_val(rt, min_val);
 }
 
 /**
- * `MAX(v1,v2,v3,...)`
- * :   Returns the largest value among its arguments `v1`, `v2`, `v3`, etc
+ * `MAX(A)` or `MAX(v1,v2,v3,...)`
+ * :    If the first argument is an array, it returns the largest
+ *      value in the array.
+ *
+ *      Otherwise, returns the largest value among its arguments
+ *      `v1`, `v2`, `v3`, etc
  */
 static int bif_max(W_runtime *rt, int argc, W_value *argv) {
-    int i;
-    w_int max = (w_int)0xFFFF, n;
-    for(i = 0; i < argc; i++) {
-        n = w_as_number(rt, &argv[i]);
-        if(n > max)
-            max = n;
+    int i, len;
+    W_value *max_val;
+    if(argc < 1)
+        return w_return_number(rt, 0);
+    if(w_is_array(&argv[0])) {
+        len = w_array_len(rt, &argv[0]);
+        max_val = w_array_get(rt, &argv[0], 0);
+        if(len == 0) return w_return_number(rt, 0);
+        for(i = 1; i < len; i++) {
+            W_value *value = w_array_get(rt, &argv[0], i);
+            if(w_value_cmp(rt, value, max_val) > 0)
+                max_val = value;
+        }
+    } else {
+        max_val = &argv[0];
+        for(i = 1; i < argc; i++) {
+            if(w_value_cmp(rt, &argv[i], max_val) > 0)
+                max_val = &argv[i];
+        }
     }
-    return w_return_number(rt, max);
+    return w_return_val(rt, max_val);
 }
 
 /**
