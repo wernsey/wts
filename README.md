@@ -38,10 +38,6 @@ I've only used both under [DOSBox][].
 
 ## Amiga
 
-`makefile.azc` is for building on Aztec C (5.0a) on an Amiga 500.
-
-Use the command line `make -f makefile.azc` to build it.
-
 I followed this video's instructions to get an emulated
 Amiga 500 environment configured for developing with Aztec C
 <https://youtu.be/UwKPB9Kz9rE>
@@ -54,12 +50,12 @@ explains how to set up a VBCC environment: <https://youtu.be/vFV0oEyY92I>
 API functions that rely on `FILE*` arguments should be reconsidered so
 that it could be used where filesystems are unavailable:
 
-* There ought to be variants of the `w_save_bytecode()` and `w_load_bytecode()` 
+* There ought to be variants of the `w_save_bytecode()` and `w_load_bytecode()`
   that take custom output functions so that you're not limited to where you can
   write and read the bytecode to.
 * I'm very tempted to use something like [shoco][] to compress the string
   literals in the bytecode. It does have a problem that if you just write the
-  compressed strings to the "ROM" you're going to have to decompress them 
+  compressed strings to the "ROM" you're going to have to decompress them
   whenever you need them.
 
 [shoco]: https://github.com/Ed-von-Schleck/shoco
