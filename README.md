@@ -38,12 +38,14 @@ I've only used both under [DOSBox][].
 
 ## Amiga
 
-I followed this video's instructions to get an emulated
-Amiga 500 environment configured for developing with Aztec C
-<https://youtu.be/UwKPB9Kz9rE>
-
-`makefile.vbcc` is for cross-compiling with VBCC. This video
+`makefile.vbcc` is for cross-compiling with [VBCC][]. This video
 explains how to set up a VBCC environment: <https://youtu.be/vFV0oEyY92I>
+
+At some point it did compile natively in a Amiga 500 environment with Aztec C,
+based on instructions in [this video](https://youtu.be/UwKPB9Kz9rE), but that
+is now deprecated.
+
+[VBCC]: http://sun.hasenbraten.de/vbcc/
 
 # TODO
 

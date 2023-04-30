@@ -32,13 +32,6 @@ WTS - What The Script!?
  *      * `SORT(A)` that sorts the array by values.
  *      * `REVERSE(A)` reverses all the items in an array.
  *      * ~~`HEAD()` and `TAIL()` - same as the list functions.~~
- *  [ ] The old version used to work under Amiga when it was compiled with Aztec C, but now...
- *      * It compiles, but running programs breaks in certain ways
- *      * I should decide if I'm going to fix it...
- *        * (A place to start may be with the hack I had to do in `struct HeapArray` to get
- *          it compiling)
- *      * ...but at this point removing Aztec C support is not off the table.
- *      * At least the VBCC build still works...
  *  [x] Actually, I need a `int w_value_cmp(W_value A, W_value B)` function that basically
  *      has the same semantics as `strcmp()` - I can use that in abovementioned `FIND(A)`
  *      and `SORT(A)` functions, use it for comparison operators in the VM, and use it for
@@ -49,6 +42,10 @@ WTS - What The Script!?
  *      * It could also use this abovementioned `w_value_cmp()` function to do the comparison.
  *  [ ] I wonder how difficult it could be to turn into an [Actually Portable Executable][ape].
  *      See also [cosmopolitan][]
+ *
+ * Note to self: _"ISO C90 does not support flexible array members"_, which is part of the reason
+ * I had problems compiling it natively on Amiga. I need to figure out a proper workaround.
+ * Also try `-pedantic` compiler option for other issues.
  *
  * [ape]: https://justine.lol/ape.html
  * [cosmopolitan]: https://github.com/jart/cosmopolitan
@@ -114,11 +111,20 @@ Also the max number of ELSEIFs in a IF statement.
 Also the number of clauses (comma separated literals) per CASE. */
 #define MAX_CASES 32
 
+/* Maximum number of break/continues per loop */
+#define MAX_B_AND_CS    8
+
+/* Length of local variable names */
+#define LOCAL_NAME_LEN  32
+
+/* Maximum number of local variables */
+#define MAX_LOCALS 32
+
 /* Operators recognised by the lexer */
 #define OPERATORS "+-*/&()[]=<>,;:@{}"
 
 /* These compilers don't have snprintf and vsnprintf */
-#if defined(__TURBOC__) || defined(__WATCOMC__) || defined(AZTEC_C)
+#if defined(__TURBOC__) || defined(__WATCOMC__)
 #  define NO_SNPRINTF
 #endif
 
@@ -286,15 +292,12 @@ struct input_reader {
 };
 
 /* Tracks breaks and continues in loops */
-#define MAX_B_AND_CS    8
 typedef struct destinations {
     w_ptr addr[MAX_B_AND_CS];
     w_uint type, n;
     struct destinations *prev;
 } destinations;
 
-#define LOCAL_NAME_LEN  32
-#define MAX_LOCALS 32
 typedef struct local {
     char name[LOCAL_NAME_LEN];
     char isArg;
@@ -2082,6 +2085,7 @@ void w_show_info(W_bytecode *bc) {
 
 }
 
+#pragma pack(push, 1)
 typedef struct io_header {
     char sig[3];
     unsigned char version;
@@ -2089,6 +2093,7 @@ typedef struct io_header {
     w_uint chksum;
     w_uint romsize;
 } io_header;
+#pragma pack(pop)
 
 /* The purpose of the checksum is to make sure that the interpreter that's
 going to run the bytecode has the same functions as the one that was used
@@ -2287,10 +2292,10 @@ typedef enum {HO_STRING, HO_ARRAY, HO_DICT, HO_CONS} HOType;
 
 typedef struct HeapObj {
     /* Maybe we can combine the type and the size to save some space? */
-    HOType type;
+    w_uint type; /* actually a HOType, but that adds 2 bytes on modern systems */
     w_uint size;
     w_ptr mark;
-} HeapObj;
+} HeapObj ;
 
 /* I observe that the arrays when compiled on modern systems (clang and gcc)
 occupy about twice as much memory as when compiled with retro compilers.
@@ -2298,11 +2303,7 @@ It's not the end of the world, but I'd like to know why. */
 typedef struct HeapArray {
     HeapObj obj;
     w_uint  dim;
-#if defined(AZTEC_C)
-    W_value elements[1];
-#else
     W_value elements[];
-#endif
 } HeapArray;
 
 typedef struct HeapCons {
@@ -3414,6 +3415,33 @@ int w_gosub(W_runtime *rt, const char *sub) {
     rt->sp = oldsp;
 
     return rv;
+}
+
+void w_version() {
+    w_printf("Compiled .....................: %s %s\n", __DATE__, __TIME__);
+    w_printf("Bytecode version .............: %d\n", FILE_VERSION);
+    /* Caveat: not all the functions are neccessarily loaded yet: */
+    w_printf("Bytecode checksum ............: 0x%04X *\n", get_checksum());
+    w_printf("Reentrant? ...................: %s\n", W_REENTRANT ? "yes": "no");
+    w_printf("W_MAX_CODE ...................: %d\n", W_MAX_CODE);
+    w_printf("W_MAX_CONST ..................: %d\n", W_MAX_CONST);
+    w_printf("W_MAX_RAM ....................: %d\n", W_MAX_RAM);
+    w_printf("MAX_STACK ....................: %d\n", MAX_STACK);
+    w_printf("MAX_FUNCTIONS ................: %d\n", MAX_FUNCTIONS);
+    w_printf("MAX_DICT .....................: %d\n", MAX_DICT);
+    w_printf("MAX_LOCALS ...................: %d\n", MAX_LOCALS);
+    w_printf("MAX_CASES ....................: %d\n", MAX_CASES);
+    w_printf("MAX_B_AND_CS .................: %d\n", MAX_B_AND_CS);
+    w_printf("LOCAL_NAME_LEN ...............: %d\n", LOCAL_NAME_LEN);
+    w_printf("sizeof(w_ptr) ................: %d\n", sizeof(w_ptr));
+    w_printf("sizeof(w_uint) ...............: %d\n", sizeof(w_uint));
+    w_printf("sizeof(w_int) ................: %d\n", sizeof(w_int));
+    w_printf("sizeof(W_value) ..............: %d\n", sizeof(W_value));
+    w_printf("sizeof(HeapObj) ..............: %d\n", sizeof(HeapObj));
+    w_printf("sizeof(HeapArray) ............: %d\n", sizeof(HeapArray));
+    w_printf("sizeof(HeapCons) .............: %d\n", sizeof(HeapCons));
+    w_printf("sizeof(HeapDict) .............: %d\n", sizeof(HeapDict));
+    w_printf("sizeof(struct io_header) .....: %d\n", sizeof(struct io_header));
 }
 
 void show_value(W_runtime *rt, W_value *val) {

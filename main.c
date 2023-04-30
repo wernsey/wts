@@ -32,29 +32,37 @@ int register_io_funs(void);
 static int bif_system(W_runtime *rt, int argc, W_value *argv);
 static int bif_getenv(W_runtime *rt, int argc, W_value *argv);
 
-static void usage(const char *name, FILE *f) {
+static void usage(const char *name, FILE *f, int more) {
     /* Why, yes, I did have fun with figlets. */
 
-    fprintf(f, "  __        ____________  \n");
-    fprintf(f, "  \\ \\      / /_   _/ ___| \n");
-    fprintf(f, "   \\ \\ /\\ / /  | | \\___ \\ \n");
-    fprintf(f, "    \\ V  V /   | |  ___) | \n");
-    fprintf(f, "     \\_/\\_/    |_| |____/ \n\n");
+    if(!more) {
+        fprintf(f, "  __        ____________  \n");
+        fprintf(f, "  \\ \\      / /_   _/ ___| \n");
+        fprintf(f, "   \\ \\ /\\ / /  | | \\___ \\ \n");
+        fprintf(f, "    \\ V  V /   | |  ___) | \n");
+        fprintf(f, "     \\_/\\_/    |_| |____/ \n\n");
+    }
 
     fprintf(f, "       What The Script!?\n\n");
     fprintf(f, "Usage: %s [options] infile\n", name);
-    fprintf(f, "Where [options] can be:\n");
-    fprintf(f, " -b bfile   : read Bytecode from `bfile` rather than compiling\n");
-    fprintf(f, " -c cfile   : write Compiled bytecode to `cfile`\n");
-    fprintf(f, " -D         : omit Debug info from bytecode\n");
-    fprintf(f, " -i         : show Information about the bytecode\n");
-    fprintf(f, " -E         : don't Execute the bytecode\n");
-    fprintf(f, " -g sub     : Gosub to subroutine `sub` and execute it\n");
-    fprintf(f, " -s var=val : Sets variable `var` to value `val` before executing\n");
-    fprintf(f, " -r var     : Retrieves variable `var` after executing\n");
-    fprintf(f, " -u         : dUmp variables' contents after executing\n");
-    fprintf(f, " -v         : Verbose output\n");
-    fprintf(f, " -h         : displays this Help message\n");
+
+    if(more) {
+        fprintf(f, "Where [options] can be:\n");
+        fprintf(f, " -b bfile   : read Bytecode from `bfile` rather than compiling\n");
+        fprintf(f, " -c cfile   : write Compiled bytecode to `cfile`\n");
+        fprintf(f, " -D         : omit Debug info from bytecode\n");
+        fprintf(f, " -i         : show Information about the bytecode\n");
+        fprintf(f, " -E         : don't Execute the bytecode\n");
+        fprintf(f, " -g sub     : Gosub to subroutine `sub` and execute it\n");
+        fprintf(f, " -s var=val : Sets variable `var` to value `val` before executing\n");
+        fprintf(f, " -r var     : Retrieves variable `var` after executing\n");
+        fprintf(f, " -u         : dUmp variables' contents after executing\n");
+        fprintf(f, " -v         : Verbose output\n");
+        fprintf(f, " -V         : show Version information\n");
+        fprintf(f, " -h         : displays this Help message\n");
+    } else {
+        fprintf(f, "Type:\n\t%s -h\nfor more information\n", name);
+    }
 }
 
 static struct W_bytecode bytecodes;
@@ -88,7 +96,7 @@ int main(int argc, char *argv[]) {
     struct {char *var; enum {SET, GET} op; } chkvars[MAX_CHK_VARS];
     int nchkvars = 0;
 
-    while ((c = getopt(argc, argv, "b:c:DEiuvg:s:r:h")) != -1)
+    while ((c = getopt(argc, argv, "b:c:DEiuvVg:s:r:h")) != -1)
         switch (c) {
             case 'b': bfile = optarg; break;
             case 'c': cfile = optarg; break;
@@ -114,9 +122,10 @@ int main(int argc, char *argv[]) {
                 break;
             case 'u': variables = 1; break;
             case 'v': verbose++; break;
-            case 'h': usage(argv[0], stdout); return 0;
+            case 'V': w_version(); return 0;
+            case 'h': usage(argv[0], stdout, 1); return 0;
             case '?':
-            default: usage(argv[0], stderr); return 1;
+            default: usage(argv[0], stderr, 0); return 1;
         }
 
     srand(time(NULL));
@@ -147,7 +156,7 @@ int main(int argc, char *argv[]) {
             fclose(file);
             if(verbose) printf("* Script %s compiled\n", argv[optind]);
         } else {
-            usage(argv[0], stderr);
+            usage(argv[0], stderr, 0);
             return 1;
         }
     } else {
