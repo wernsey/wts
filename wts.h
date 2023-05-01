@@ -180,7 +180,7 @@ int w_printf(const char *fmt, ...);
  * * `int w_compile_file(W_bytecode *bc, FILE *file)`
  * * `int w_compile_custom(W_bytecode *bc, int (*get_char)(void *), void *data)`
  * * `void w_show_info(W_bytecode *bc)`
- * * `void w_version()`
+ * * `void w_details()`
  *
  * `w_compile_string`and `w_compile_file` compiles a script from a string `str`
  * or a file `file`, respectively, and stores the compiled bytecode in `bc`.
@@ -199,7 +199,7 @@ int w_printf(const char *fmt, ...);
  *
  * `w_show_info` writes information about compiled bytecode through `w_print_fun`.
  *
- * `w_version` writes information about the interpreter through `w_print_fun`. It is
+ * `w_details` writes information about the interpreter through `w_print_fun`. It is
  * mostly internal information about how the interpreter was compiled for development
  * purposes.
  */
@@ -211,7 +211,7 @@ int w_compile_custom(W_bytecode *bc, int (*get_char)(void *), void *data);
 
 void w_show_info(W_bytecode *bc);
 
-void w_version();
+void w_details();
 
 /**
  * ## Saving and loading bytecode

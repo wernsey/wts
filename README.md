@@ -47,21 +47,6 @@ is now deprecated.
 
 [VBCC]: http://sun.hasenbraten.de/vbcc/
 
-# TODO
-
-API functions that rely on `FILE*` arguments should be reconsidered so
-that it could be used where filesystems are unavailable:
-
-* There ought to be variants of the `w_save_bytecode()` and `w_load_bytecode()`
-  that take custom output functions so that you're not limited to where you can
-  write and read the bytecode to.
-* I'm very tempted to use something like [shoco][] to compress the string
-  literals in the bytecode. It does have a problem that if you just write the
-  compressed strings to the "ROM" you're going to have to decompress them
-  whenever you need them.
-
-[shoco]: https://github.com/Ed-von-Schleck/shoco
-
 # Documentation
 
 The default makefile has a `docs` target. Run `make docs` to generate

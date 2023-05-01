@@ -58,7 +58,7 @@ static void usage(const char *name, FILE *f, int more) {
         fprintf(f, " -r var     : Retrieves variable `var` after executing\n");
         fprintf(f, " -u         : dUmp variables' contents after executing\n");
         fprintf(f, " -v         : Verbose output\n");
-        fprintf(f, " -V         : show Version information\n");
+        fprintf(f, " -I         : dump detailed Information about the interpreter\n");
         fprintf(f, " -h         : displays this Help message\n");
     } else {
         fprintf(f, "Type:\n\t%s -h\nfor more information\n", name);
@@ -96,7 +96,7 @@ int main(int argc, char *argv[]) {
     struct {char *var; enum {SET, GET} op; } chkvars[MAX_CHK_VARS];
     int nchkvars = 0;
 
-    while ((c = getopt(argc, argv, "b:c:DEiuvVg:s:r:h")) != -1)
+    while ((c = getopt(argc, argv, "b:c:DEiuvIg:s:r:h")) != -1)
         switch (c) {
             case 'b': bfile = optarg; break;
             case 'c': cfile = optarg; break;
@@ -122,7 +122,7 @@ int main(int argc, char *argv[]) {
                 break;
             case 'u': variables = 1; break;
             case 'v': verbose++; break;
-            case 'V': w_version(); return 0;
+            case 'I': w_details(); return 0;
             case 'h': usage(argv[0], stdout, 1); return 0;
             case '?':
             default: usage(argv[0], stderr, 0); return 1;

@@ -40,15 +40,19 @@ WTS - What The Script!?
  *  [x] If `MIN()` or `MAX()` are called with a single array argument, it should return the
  *      smallest/largest value in the array.
  *      * It could also use this abovementioned `w_value_cmp()` function to do the comparison.
+ *  [ ] API functions that rely on `FILE*` arguments should be reconsidered so
+ *      that it could be used where filesystems are unavailable:
+ *      * There ought to be variants of the `w_save_bytecode()` and `w_load_bytecode()`
+ *        that take custom output functions so that you're not limited to where you can
+ *        write and read the bytecode to.
+ *      * I've considered [_frobbing_][memfrob] the string constants in the saved bytecode,
+ *        but it seems superfluous
  *  [ ] I wonder how difficult it could be to turn into an [Actually Portable Executable][ape].
  *      See also [cosmopolitan][]
  *
- * Note to self: _"ISO C90 does not support flexible array members"_, which is part of the reason
- * I had problems compiling it natively on Amiga. I need to figure out a proper workaround.
- * Also try `-pedantic` compiler option for other issues.
- *
  * [ape]: https://justine.lol/ape.html
  * [cosmopolitan]: https://github.com/jart/cosmopolitan
+ * [memfrob]: https://linux.die.net/man/3/memfrob
  */
 
 #ifdef _MSC_VER
@@ -98,6 +102,15 @@ there's no real danger of it happening.
 static char buffer1[W_STR_SIZE+1], buffer2[W_STR_SIZE+1];
 #endif
 
+/* _"ISO C90 does not support flexible array members"_, but most of the compilers
+ * I tried with supports it as an extension.
+ * It is part of the reason I had problems compiling it natively on Amiga, and I
+ * only need it for `HeapArray` structures, so that's why it is configurable here.
+ */
+#ifndef FLEXIBLE_ARRAY
+#  define FLEXIBLE_ARRAY 0
+#endif
+
 /* The maximum number of functions that the interpreter can handle.
 That is, the total number of functions that can be registered through `w_add_function()`
 */
@@ -124,8 +137,12 @@ Also the number of clauses (comma separated literals) per CASE. */
 #define OPERATORS "+-*/&()[]=<>,;:@{}"
 
 /* These compilers don't have snprintf and vsnprintf */
-#if defined(__TURBOC__) || defined(__WATCOMC__)
-#  define NO_SNPRINTF
+#ifndef HAS_SNPRINTF
+# if defined(__TURBOC__) || defined(__WATCOMC__)
+#  define HAS_SNPRINTF 0
+# else
+#  define HAS_SNPRINTF 1
+# endif
 #endif
 
 #if defined(__GNUC__) || defined(__clang__)
@@ -197,7 +214,7 @@ enum TokenType {
     TT_SELECT, TT_CASE, TT_DEFAULT,
     TT_AND = 'A', TT_OR, TT_NOT,
     TT_MOD,
-    TT_NEQ, TT_LE, TT_GE,
+    TT_NEQ, TT_LE, TT_GE
 };
 
 static struct Keyword {
@@ -257,7 +274,7 @@ typedef enum {
     I_DIM, I_DICT,  /* Creating arrays & dicts */
     I_ASET, I_AGET, /* Accessings arrays/dicts */
     I_FIRST, I_NEXT, /* Instructions for iterating through arrays/dicts */
-    I_DUP, I_CLR,
+    I_DUP, I_CLR
 } Instruction;
 
 typedef struct W_variable_meta {
@@ -1827,10 +1844,10 @@ int w_printf(const char *fmt, ...) {
 #endif
     va_list arg;
     va_start(arg, fmt);
-#ifdef NO_SNPRINTF
-    vsprintf(buffer1, fmt, arg);
-#else
+#if HAS_SNPRINTF
     vsnprintf(buffer1, sizeof buffer1, fmt, arg);
+#else
+    vsprintf(buffer1, fmt, arg);
 #endif
     va_end(arg);
     assert(strlen(buffer1) <= 256);
@@ -1844,10 +1861,10 @@ int w_error(const char *fmt, ...) {
 #endif
     va_list arg;
     va_start(arg, fmt);
-#ifdef NO_SNPRINTF
-    vsprintf(buffer1, fmt, arg);
-#else
+#if HAS_SNPRINTF
     vsnprintf(buffer1, sizeof buffer1, fmt, arg);
+#else
+    vsprintf(buffer1, fmt, arg);
 #endif
     va_end(arg);
     assert(strlen(buffer1) <= W_STR_SIZE);
@@ -2303,7 +2320,11 @@ It's not the end of the world, but I'd like to know why. */
 typedef struct HeapArray {
     HeapObj obj;
     w_uint  dim;
+#if FLEXIBLE_ARRAY
     W_value elements[];
+#else
+    W_value elements[1];
+#endif
 } HeapArray;
 
 typedef struct HeapCons {
@@ -2595,7 +2616,11 @@ static w_ptr rt_alloc(W_runtime *rt, HOType type, w_uint size) {
 static w_ptr dim(W_runtime *rt, w_uint capacity) {
     HeapArray *array;
     int index;
+#if FLEXIBLE_ARRAY
     w_ptr ap = rt_alloc(rt, HO_ARRAY, sizeof(HeapArray) + capacity * sizeof(W_value));
+#else
+    w_ptr ap = rt_alloc(rt, HO_ARRAY, sizeof(HeapArray) + (capacity - 1) * sizeof(W_value));
+#endif
     if(!ap)
         return 0;
     array = REAL_ADDR(rt->ram, ap);
@@ -3417,7 +3442,7 @@ int w_gosub(W_runtime *rt, const char *sub) {
     return rv;
 }
 
-void w_version() {
+void w_details() {
     w_printf("Compiled .....................: %s %s\n", __DATE__, __TIME__);
     w_printf("Bytecode version .............: %d\n", FILE_VERSION);
     /* Caveat: not all the functions are neccessarily loaded yet: */
@@ -3617,11 +3642,11 @@ const char *w_as_string(W_runtime *rt, W_value *val) {
 const char *w_as_string_cvrt(W_runtime *rt, W_value *val, char buffer[], unsigned int bufsize) {
     switch(val->type) {
         case WV_NUM:
-#ifdef NO_SNPRINTF
+#if HAS_SNPRINTF
+        snprintf(buffer, bufsize, "%d", val->v.n);
+#else
         sprintf(buffer, "%d", val->v.n);
         assert(strlen(buffer) < bufsize);
-#else
-        snprintf(buffer, bufsize, "%d", val->v.n);
 #endif
         return buffer;
     case WV_CSTR:
