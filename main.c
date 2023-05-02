@@ -53,12 +53,12 @@ static void usage(const char *name, FILE *f, int more) {
         fprintf(f, " -D         : omit Debug info from bytecode\n");
         fprintf(f, " -i         : show Information about the bytecode\n");
         fprintf(f, " -E         : don't Execute the bytecode\n");
-        fprintf(f, " -g sub     : Gosub to subroutine `sub` and execute it\n");
+        fprintf(f, " -C proc    : Call procedure `proc` after the script executed\n");
         fprintf(f, " -s var=val : Sets variable `var` to value `val` before executing\n");
         fprintf(f, " -r var     : Retrieves variable `var` after executing\n");
         fprintf(f, " -u         : dUmp variables' contents after executing\n");
         fprintf(f, " -v         : Verbose output\n");
-        fprintf(f, " -I         : dump detailed Information about the interpreter\n");
+        fprintf(f, " -I         : dump development Information about the interpreter\n");
         fprintf(f, " -h         : displays this Help message\n");
     } else {
         fprintf(f, "Type:\n\t%s -h\nfor more information\n", name);
@@ -88,27 +88,27 @@ int main(int argc, char *argv[]) {
     int c, execute = 1, info = 0, variables = 0, verbose = 0;
     char *bfile = NULL, *cfile = NULL;
 
-#define MAX_GOSUBS 8
-    const char *gosubs[MAX_GOSUBS];
-    int ngosubs = 0, i;
+#define MAX_CALLS 8
+    const char *calls[MAX_CALLS];
+    int ncalls = 0, i;
 
 #define MAX_CHK_VARS 8
     struct {char *var; enum {SET, GET} op; } chkvars[MAX_CHK_VARS];
     int nchkvars = 0;
 
-    while ((c = getopt(argc, argv, "b:c:DEiuvIg:s:r:h")) != -1)
+    while ((c = getopt(argc, argv, "b:c:DEiuvIC:s:r:h")) != -1)
         switch (c) {
             case 'b': bfile = optarg; break;
             case 'c': cfile = optarg; break;
             case 'D': w_debug_info = 0; break;
             case 'E': execute = 0; break;
             case 'i': info = 1; break;
-            case 'g':
-                if(ngosubs == MAX_GOSUBS) {
-                    w_error("too many gosubs (max: %d)", MAX_GOSUBS);
+            case 'C':
+                if(ncalls == MAX_CALLS) {
+                    w_error("too many calls (max: %d)", MAX_CALLS);
                     return 1;
                 }
-                gosubs[ngosubs++] = optarg;
+                calls[ncalls++] = optarg;
                 break;
             case 's':
             case 'r':
@@ -215,25 +215,18 @@ int main(int argc, char *argv[]) {
         }
     }
 
-#if 0
-    /* To be reimplemented later... */
-    for(i = 0; i < ngosubs; i++) {
+    for(i = 0; i < ncalls; i++) {
         int res;
-        if(verbose) printf("gosub %s:\n", gosubs[i]);
-        res = w_gosub(&runtime, gosubs[i]);
+        if(verbose) printf("gosub %s:\n", calls[i]);
+        /* Call the  */
+        res = w_call(&runtime, calls[i], "iis", i, 42, "a string");
         if(res < 0) {
-            w_error("no subroutine named `%s`", gosubs[i]);
+            w_error("no subroutine named `%s`", calls[i]);
         } else if(!res) {
-            w_error("%u: error in subroutine `%s`", w_current_line(&runtime), gosubs[i]);
+            w_error("%u: error in subroutine `%s`", w_current_line(&runtime), calls[i]);
             return 1;
         }
     }
-#else
-    if(ngosubs > 0) {
-        w_error("w_gosub is being replaced by a new and exciting API.");
-        (void)gosubs;
-    }
-#endif
 
     if(verbose) printf(" ~ fin ~\n");
 

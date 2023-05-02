@@ -252,8 +252,23 @@ int w_load_bytecode(W_bytecode *bc, const char *filename);
  */
 int w_init_runtime(W_runtime *rt, W_bytecode *bc);
 int w_execute(W_runtime *rt);
-int w_gosub(W_runtime *rt, const char *sub);
 int w_show_variables(W_runtime *rt);
+
+typedef struct W_caller {
+    w_ptr dest;
+    w_ptr savsp, savbp, savfp, savpc;
+} W_caller;
+
+int w_start_call(W_runtime *rt, const char *sub, W_caller *caller);
+
+void w_finish_call(W_runtime *rt, W_caller *caller);
+
+int w_do_call(W_runtime *rt, W_caller *caller);
+
+/* TODO: Document w_call */
+int w_call(W_runtime *rt, const char *sub, const char *argspec, ...);
+
+int w_calla(W_runtime *rt, const char *sub, int argc, W_value *argv);
 
 /**
  * ### Getting variables from the interpreter

@@ -7,11 +7,10 @@ WTS - What The Script!?
 /**
  * # TODOs and Ideas
  *
- *  [ ] I need to restore the `w_gosub()` API function to call script procs from a C program.
- *      I intend to rename it to `w_call()`.
- *      * It needs to be able to handle multiple args, so I suggest
- *        `int w_call(W_runtime *rt, int nargs, ...)`
- *      * How would you deal with array and dict arguments?
+ *  [x] I need to restore the `w_gosub()` API function to call script procs from a C program.
+ *      [x] I intend to rename it to `w_call()`. *
+ *      [ ] How would you deal with array and dict arguments?
+ *      [x] Now that `w_call()` is fixed, I need to fix `bif_call()`
  *  [ ] Need some API functions to manipulate arrays and dicts.
  *      * I think the best way would be to get the array/dict to the top of the stack,
  *        retrieve it as a `W_value` pointer, and then manipulate it from there.
@@ -3017,13 +3016,9 @@ static int run(W_runtime *rt, w_ptr pc) {
 
     unsigned char *code = rt->code;
 
-#ifndef NDEBUG
-    w_uint start_sp = rt->sp;
-#endif
-
     assert(rt->ncode > 0);
 
-    while(pc < rt->ncode && !done) {
+    while(!done && pc < rt->ncode) {
         opcode = decode(code, &pc, &operand);
 
         rt->pc = pc;
@@ -3398,48 +3393,155 @@ static int run(W_runtime *rt, w_ptr pc) {
                 return w_error("%u: unknown instruction %02X", find_line(rt, pc), opcode);
         }
     }
-    assert(rt->sp == start_sp);
+
     return 1;
 }
 
 int w_execute(W_runtime *rt) {
+    int rv;
     rt->sp = 0;
-    return run(rt, 0);
+    rv = run(rt, 0);
+    assert(rt->sp == 0 || rv != 0); /* rv->sp should be 0, unless rv != 0 */
+    return rv;
 }
 
-int w_gosub(W_runtime *rt, const char *sub) {
-    int rv, oldsp;
-    w_ptr dest = 0xFFFF, a;
+int w_start_call(W_runtime *rt, const char *sub, W_caller *caller) {
+    w_ptr a;
     W_meta_header *metahdr = (W_meta_header *)rt->meta;
+
     assert(rt->ncode > 0 && *((w_uint*)&rt->code[rt->ncode-2]) == I_END);
 
+    caller->dest = 0xFFFF;
     a = metahdr->procs;
     while(a) {
         W_proc *proc = REAL_ADDR(rt->meta, a);
         char *vname = (char *)REAL_ADDR(rt->meta, proc->name) + sizeof(struct W_string_head);
-
         if(!my_stricmp(vname, sub)) {
-            dest = proc->dest;
+            caller->dest = proc->dest;
             break;
         }
         a = proc->next;
     }
 
-    if(dest == 0xFFFF)
+    if(caller->dest == 0xFFFF)
         return -1; /* not found */
 
-    /* Push the address of the last instruction in the bytecode (which
-    will be an I_END) onto the stack, so that if a RETURN is encountered
-    it will just end gracefully. */
-    if(rt->sp == MAX_STACK)
-        return w_error("stack overflow @%d", __LINE__);
+    caller->savbp = rt->bp;
+    caller->savfp = rt->fp;
+    caller->savsp = rt->sp;
+    caller->savpc = rt->pc;
+
+    return 1;
+}
+
+void w_finish_call(W_runtime *rt, W_caller *caller) {
+    rt->pc = caller->savpc;
+    rt->fp = caller->savfp;
+    rt->bp = caller->savbp;
+    rt->sp = caller->savsp;
+}
+
+int w_do_call(W_runtime *rt, W_caller *caller) {
+    int rv = 0, nargs = 0;
+
+    nargs = rt->sp - caller->savsp;
+
+    if(rt->sp >= MAX_STACK - 1){
+        w_error("w_call: stack overflow @%d", __LINE__);
+        goto cleanup;
+    }
+
+    /* I_SAVEBP */
     rt->stack[rt->sp].type = WV_PTR;
-    rt->stack[rt->sp].v.n = rt->ncode-2;
-    oldsp = rt->sp++;
-    rv = run(rt, dest);
-    rt->sp = oldsp;
+    rt->stack[rt->sp].v.p = rt->bp;
+    rt->bp = rt->sp - nargs;
+    rt->sp++;
+
+    /* I_CALL
+    At the end of the program there is an I_END instruction,
+    so push that as the return address */
+    rt->stack[rt->sp].type = WV_PTR;
+    rt->stack[rt->sp].v.p = rt->ncode - 2;
+    rt->sp++;
+
+    rv = run(rt, caller->dest);
+
+cleanup:
+    w_finish_call(rt, caller);
 
     return rv;
+}
+
+int w_call(W_runtime *rt, const char *sub, const char *argspec, ...) {
+    W_caller caller;
+
+    va_list ap;
+
+    int rv = w_start_call(rt, sub, &caller);
+
+    if(rv != 1)
+        return rv;
+
+    va_start(ap, argspec);
+    for(; argspec[0]; argspec++) {
+        W_value *var;
+        if(isspace(argspec[0])) continue;
+
+        if(rt->sp == MAX_STACK) {
+            w_error("w_call: stack overflow @%d", __LINE__);
+            w_finish_call(rt, &caller);
+            return 0;
+        }
+
+        var = &rt->stack[rt->sp];
+
+        if(argspec[0] == 'i') {
+            var->type = WV_NUM;
+            var->v.n = va_arg(ap, int);
+        } else if(argspec[0] == 's') {
+            char *out;
+            const char *s = va_arg(ap, const char *);
+            size_t len = strlen(s);
+            var->v.sp = rt_alloc(rt, HO_STRING, len + 1);
+            if(!var->v.sp) {
+                w_error("w_call: out of runtime memory");
+                w_finish_call(rt, &caller);
+                return 0;
+            }
+            var->type = WV_DSTR;
+            out = REAL_ADDR(rt->ram, var->v.sp + sizeof(struct HeapObj));
+            memcpy(out, s, len);
+            out[len] = '\0';
+        }
+        rt->sp++;
+    }
+    va_end(ap);
+
+    return w_do_call(rt, &caller);
+}
+
+int w_calla(W_runtime *rt, const char *sub, int argc, W_value *argv) {
+    W_caller caller;
+    int i, rv;
+
+    rv = w_start_call(rt, sub, &caller);
+    if(rv != 1)
+        return rv;
+
+    for(i = 0; i < argc; i++) {
+        W_value *var;
+
+        if(rt->sp == MAX_STACK) {
+            w_error("w_call: stack overflow @%d", __LINE__);
+            w_finish_call(rt, &caller);
+            return 0;
+        }
+
+        var = &rt->stack[rt->sp++];
+        *var = argv[i];
+    }
+
+    return w_do_call(rt, &caller);
 }
 
 void w_details() {
@@ -3966,34 +4068,29 @@ static int bif_rnd(W_runtime *rt, int argc, W_value *argv) {
     return w_return_number(rt, v);
 }
 
-#if 0
-/* * Under Construction... I need to rethink how subroutines work with the new syntax *
- * `CALL(subroutine, [mustExist=1])`
- * :   Calls a subroutine named `subroutine`.
+#if 1
+/**
+ * `CALL(proc, args...)`
+ * :   Calls a procedure named `proc`.
  *
- *     `CALL("sub")` is equivalent to `GOSUB sub`, though with a slight performance
- *     penalty
- *
- *     If the `mustExist` parameter is 1 (the default) then `CALL()` will cause
- *     an error if the subroutine doesn't exist. If it is 0 then `CALL()` will
- *     just return -1 without raising an error.
+ *     `CALL("sub", 1,2,3)` is equivalent to `sub(1,2,3)`, though with a slight performance
+ *     penalty.
  */
 static int bif_call(W_runtime *rt, int argc, W_value *argv) {
     const char *sub;
     int mustExist = 1, result;
-#if W_REENTRANT
-    char buffer1[W_STR_SIZE+1];
-#endif
+
     if(argc < 1 || !w_is_string(&argv[0]))
         return w_error("%u: CALL() expects a string argument", w_current_line(rt));
-    sub = w_as_string_cvrt(rt, &argv[0], buffer1, sizeof(buffer1));
-    if(argc > 1)
-        mustExist = w_as_number(rt, &argv[1]);
-    result = w_gosub(rt, sub);
+
+    sub = w_as_string(rt, &argv[0]);
+
+    result = w_calla(rt, sub, argc-1, argv+1);
     w_return_number(rt, result);
     if(result < 0) {
+        /* TODO: Is there some way the `mustExist` can be controlled by the user? */
         if(mustExist)
-            return w_error("%u: CALL(): No subroutine '%s'", w_current_line(rt), sub);
+            return w_error("%u: CALL(): No proc named '%s'", w_current_line(rt), sub);
         else
             return 1;
     }
@@ -4396,7 +4493,7 @@ void w_init_stdlib() {
     w_add_function("INSTR", bif_instr);
     w_add_function("MATCH", bif_match);
     w_add_function("IIF", bif_iif);
-    /*w_add_function("CALL", bif_call);*/
+    w_add_function("CALL", bif_call);
     w_add_function("GC", bif_gc);
     w_add_function("VSET", bif_vset);
     w_add_function("VGET", bif_vget);
