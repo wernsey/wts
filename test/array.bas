@@ -60,5 +60,4 @@ FOR I IN B PRINT B[I]
 PRINT "C:"
 FOR I IN C PRINT C[I]
 
-
 print "fin."

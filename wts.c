@@ -8,17 +8,10 @@ WTS - What The Script!?
  * # TODOs and Ideas
  *
  *  [ ] How would you deal with array and dict argumentsin `w_call()`?
+ *      * I'm starting to think the answer is "you don't"
  *  [ ] Need some other API functions to manipulate arrays and dicts.
  *      * I think the best way would be to get the array/dict to the top of the stack,
  *        retrieve it as a `W_value` pointer, and then manipulate it from there.
- *  [x] A *YIELD* mechanism for cooperative multitasking
- *      * It should take the form of a `w_yield()` function in the API, that puts the
- *        interpreter in a YIELDED state.
- *      * There should be a `YIELD` built-in function that scripts can use.
- *      * There should be a `w_resume()` API function to get the yielded interpreter out
- *        of the YIELDED state.
- *  [x] You should be able to tell the interpreter to *YIELD* after a certain number of
- *      instructions for the case where a haywire script goes into an infinite loop.
  *  [ ] I'm going back and forth as to whether the global variables should be stored in
  *      a dict rather than on the "stack" as it's currently done.
  *      * I've been thinking that the runtime could be used as a simple in-memory database,
@@ -27,29 +20,21 @@ WTS - What The Script!?
  *          - Variables can keep their values between different scripts. Currently variables
  *            are stored in the order in which they appear, so variable `X` in one script
  *            might not be in the same place where `X` is in another.
- *          - `w_set_variable()` will work, even if the variable isn't used in the script.
+ *          - `w_set_variable()` will work even if the variable isn't used in the script.
  *      * Cons:
  *          - Performance overhead of doing a hash table lookup for every set/get of a
  *            global variable.
  *  [ ] Do we need some Array functions?
- *      * `FIND(A, item)` that returns the index of `item` if it's in `A`, 0 otherwise.
- *        Can we make it find the key if `A` is a dict?
+ *      * ~~`FIND(A, item)` that returns the index of `item` if it's in `A`, 0 otherwise.~~
+ *        ~~Can we make it find the key if `A` is a dict?~~
  *      * `DELETE(A,index)` that shifts all items above index down by one and decrements `A->dim`.
  *        It ought to also work on dicts, though I suspect I'll need to add a _tombstone_ type.
  *      * `INSERT(A,index,value)` - sounds useful, but it is now starting to add lots of complexity.
  *        It will need to REDIM internally.
- *      * `SORT(A)` that sorts the array by values.
- *      * `SHUFFLE(A)` shuffles the array.
- *      * `REVERSE(A)` reverses all the items in an array.
+ *      * ~~`SORT(A)` that sorts the array by values.~~
+ *      * ~~`SHUFFLE(A)` shuffles the array.~~
+ *      * ~~`REVERSE(A)` reverses all the items in an array.~~
  *      * ~~`HEAD()` and `TAIL()` - same as the list functions.~~
- *  [x] Actually, I need a `int w_value_cmp(W_value A, W_value B)` function that basically
- *      has the same semantics as `strcmp()` - I can use that in abovementioned `FIND(A)`
- *      and `SORT(A)` functions, use it for comparison operators in the VM, and use it for
- *      the key comparison function in the hash tables. It will ensure that value comparisons
- *      are consistent throughout.
- *  [x] If `MIN()` or `MAX()` are called with a single array argument, it should return the
- *      smallest/largest value in the array.
- *      * It could also use this abovementioned `w_value_cmp()` function to do the comparison.
  *  [ ] API functions that rely on `FILE*` arguments should be reconsidered so
  *      that it could be used where filesystems are unavailable:
  *      * There ought to be variants of the `w_save_bytecode()` and `w_load_bytecode()`
@@ -161,6 +146,12 @@ you're compiling with C89 compatibility (under Linux specifically), but they are
 in libc, so I just put the prototypes here. */
 int snprintf(char * s, size_t n, const char * format, ...);
 int vsnprintf(char * s, size_t n, const char * format, va_list arg);
+#endif
+
+#ifndef __VBCC__
+#  define UNUSED(x)    (void)x
+#else
+#  define UNUSED(x)
 #endif
 
 static int my_stricmp(const char *p, const char *q);
@@ -4016,19 +4007,19 @@ static int bif_iif(W_runtime *rt, int argc, W_value *argv) {
         return w_return_val(rt, &argv[2]);
 }
 
+/*
+    TODO: Perhaps, SQL-like COALESCE() and IFNULL() functions to complement IIF()
+*/
+
 /**
  * `YIELD()`
  * :   Yields the interpreter.
  */
 static int bif_yield(W_runtime *rt, int argc, W_value *argv) {
-    (void)argc;
-    (void)argv;
+    UNUSED(argc);
+    UNUSED(argv);
     return w_yield(rt);
 }
-
-/*
-    TODO: Perhaps, SQL-like COALESCE() and IFNULL() functions to complement IIF()
-*/
 
 /**
  * `MIN(A)` or `MIN(v1,v2,v3,...)`
@@ -4458,6 +4449,153 @@ static int bif_match(W_runtime *rt, int argc, W_value *argv) {
 }
 
 /**
+ * ## Array functions
+ *
+ * `COPY(A, v)`
+ * :    Copies (shallow copy) an array or dictionary `A`.
+ */
+static int bif_copy(W_runtime *rt, int argc, W_value *argv) {
+    if(argc < 1)
+        return w_error("%u: COPY() expects an argument", w_current_line(rt));
+    if(w_is_array(&argv[0])) {
+        int i;
+        HeapArray *array = REAL_ADDR(rt->ram, argv[0].v.ap), *dest;
+        W_value ret;
+
+        ret.type = WV_ARR;
+        ret.v.ap = dim(rt, array->dim);
+        if(!ret.v.ap)
+            return w_error("%u: Out of memory", w_current_line(rt));
+
+        array = REAL_ADDR(rt->ram, argv[0].v.ap); /* in case the dim() caused a GC */
+        dest = REAL_ADDR(rt->ram, ret.v.ap);
+
+        for(i = 0; i < array->dim; i++) {
+            dest->elements[i] = array->elements[i];
+        }
+
+        return w_return_val(rt, &ret);
+    } else if(w_is_dict(&argv[0])) {
+        HeapDict *dic = REAL_ADDR(rt->ram, argv[0].v.ap);
+        W_value ret, *key;
+        int n = 8;
+
+        while(n < dic->fill) n <<= 1;
+
+        ret.type = WV_DICT;
+        ret.v.ap = dict(rt, n);
+        if(!ret.v.ap)
+            return w_error("%u: Out of memory", w_current_line(rt));
+
+        key = dict_next(rt, dic, NULL);
+        while(key) {
+            W_value *val = dict_get(rt, &argv[0], key);
+            dict_put(rt, &ret, key, val);
+            key = dict_next(rt, dic, w_as_string(rt, key));
+        }
+        return w_return_val(rt, &ret);
+    } else {
+        return w_return_val(rt, &argv[0]);
+    }
+}
+
+/**
+ * `FIND(A, v)`
+ * :    Searches for the value `v` in an array or dictionary `A`.
+ *
+ *      Returns the index/key if `v` was found, otherwise returns 0.
+ */
+static int bif_find(W_runtime *rt, int argc, W_value *argv) {
+    if(argc < 2)
+        return w_error("%u: FIND() expects two arguments", w_current_line(rt));
+    if(w_is_array(&argv[0])) {
+        int i;
+        HeapArray *array = REAL_ADDR(rt->ram, argv[0].v.ap);
+        for(i = 0; i < array->dim; i++) {
+            if(!w_value_cmp(rt, &argv[1], &array->elements[i]))
+                return w_return_number(rt, i+1);
+        }
+    } else if(w_is_dict(&argv[0])) {
+        HeapDict *dict = REAL_ADDR(rt->ram, argv[0].v.ap);
+        W_value *key = dict_next(rt, dict, NULL);
+        while(key) {
+            W_value *val = dict_get(rt, &argv[0], key);
+            if(!w_value_cmp(rt, &argv[1], val))
+                return w_return_val(rt, key);
+            key = dict_next(rt, dict, w_as_string(rt, key));
+        }
+        /* There's a caveat that if I return 0 if not found, it means you'd have to jump through
+        hoops to use 0 as a key and be able to use FIND() properly */
+    } else {
+        return w_error("%u: first argument to FIND() must be array or dict", w_current_line(rt));
+    }
+    return w_return_number(rt, 0);
+}
+
+/**
+ * `SORT(A)`
+ * :    Sorts the array `A` in-place.
+ */
+static int bif_sort(W_runtime *rt, int argc, W_value *argv) {
+    if(argc > 0 && w_is_array(&argv[0])) {
+        int i, j;
+        HeapArray *array = REAL_ADDR(rt->ram, argv[0].v.ap);
+        /* FIXME: bubblesort bad, but the standard `qsort()` doesn't help here */
+        for(i = 0; i < array->dim - 1; i++) {
+            for(j = i+1; j < array->dim; j++) {
+                if(w_value_cmp(rt, &array->elements[i], &array->elements[j]) > 0) {
+                    W_value t = array->elements[i];
+                    array->elements[i] = array->elements[j];
+                    array->elements[j] = t;
+                }
+            }
+        }
+    } else {
+        return w_error("%u: SORT() expects an array argument", w_current_line(rt));
+    }
+    return w_return_val(rt, &argv[0]);
+}
+
+/**
+ * `REVERSE(A)`
+ * :    Reverses the array `A` in-place.
+ */
+static int bif_reverse(W_runtime *rt, int argc, W_value *argv) {
+    if(argc > 0 && w_is_array(&argv[0])) {
+        int i, j;
+        HeapArray *array = REAL_ADDR(rt->ram, argv[0].v.ap);
+        for(i = 0, j = array->dim - 1; i < array->dim / 2; i++, j--) {
+            W_value t = array->elements[i];
+            array->elements[i] = array->elements[j];
+            array->elements[j] = t;
+        }
+    } else {
+        return w_error("%u: REVERSE() expects an array argument", w_current_line(rt));
+    }
+    return w_return_val(rt, &argv[0]);
+}
+
+/**
+ * `SHUFFLE(A)`
+ * :    Shuffles the array `A` in-place.
+ */
+static int bif_shuffle(W_runtime *rt, int argc, W_value *argv) {
+    if(argc > 0 && w_is_array(&argv[0])) {
+        int i, j;
+        HeapArray *array = REAL_ADDR(rt->ram, argv[0].v.ap);
+        for(i = array->dim - 1; i > 1; i--) {
+            W_value t = array->elements[i];
+            j = W_rand_fun() % (i+1);
+            array->elements[i] = array->elements[j];
+            array->elements[j] = t;
+        }
+    } else {
+        return w_error("%u: SHUFFLE() expects an array argument", w_current_line(rt));
+    }
+    return w_return_val(rt, &argv[0]);
+}
+
+/**
  * ## Advanced Functions
  * These functions have access to internal mechanisms of the interpreter
  * and enables some advanced functionality.
@@ -4469,10 +4607,8 @@ static int bif_match(W_runtime *rt, int argc, W_value *argv) {
  */
 static int bif_gc(W_runtime *rt, int argc, W_value *argv) {
     unsigned int reclaimed;
-#ifndef __VBCC__
-    (void)argc;
-    (void)argv;
-#endif
+    UNUSED(argc);
+    UNUSED(argv);
     reclaimed = garbage_collect(rt);
     return w_return_number(rt, reclaimed);
 }
@@ -4556,6 +4692,11 @@ void w_init_stdlib() {
     w_add_function("MID", bif_mid);
     w_add_function("TRIM", bif_trim);
     w_add_function("INSTR", bif_instr);
+    w_add_function("COPY", bif_copy);
+    w_add_function("FIND", bif_find);
+    w_add_function("SORT", bif_sort);
+    w_add_function("REVERSE", bif_reverse);
+    w_add_function("SHUFFLE", bif_shuffle);
     w_add_function("MATCH", bif_match);
     w_add_function("IIF", bif_iif);
     w_add_function("YIELD", bif_yield);
