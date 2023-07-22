@@ -59,6 +59,8 @@ static void usage(const char *name, FILE *f, int more) {
         fprintf(f, " -u         : dUmp variables' contents after executing\n");
         fprintf(f, " -v         : Verbose output\n");
         fprintf(f, " -I         : dump development Information about the interpreter\n");
+        fprintf(f, " -R         : Resumes if the script ends in a yielded state\n");
+        fprintf(f, " -M n       : Yields the interpreter after `n` cycles\n");
         fprintf(f, " -h         : displays this Help message\n");
     } else {
         fprintf(f, "Type:\n\t%s -h\nfor more information\n", name);
@@ -85,7 +87,7 @@ static int rand_xkcd() {
 int main(int argc, char *argv[]) {
     FILE *file;
 
-    int c, execute = 1, info = 0, variables = 0, verbose = 0;
+    int c, execute = 1, info = 0, variables = 0, verbose = 0, resume = 0, cycles = 0;
     char *bfile = NULL, *cfile = NULL;
 
 #define MAX_CALLS 8
@@ -96,7 +98,7 @@ int main(int argc, char *argv[]) {
     struct {char *var; enum {SET, GET} op; } chkvars[MAX_CHK_VARS];
     int nchkvars = 0;
 
-    while ((c = getopt(argc, argv, "b:c:DEiuvIC:s:r:h")) != -1)
+    while ((c = getopt(argc, argv, "b:c:DEiuvIC:s:r:hRM:")) != -1)
         switch (c) {
             case 'b': bfile = optarg; break;
             case 'c': cfile = optarg; break;
@@ -122,6 +124,8 @@ int main(int argc, char *argv[]) {
                 break;
             case 'u': variables = 1; break;
             case 'v': verbose++; break;
+            case 'R': resume = 1; break;
+            case 'M': cycles = atoi(optarg); break;
             case 'I': w_details(); return 0;
             case 'h': usage(argv[0], stdout, 1); return 0;
             case '?':
@@ -209,9 +213,33 @@ int main(int argc, char *argv[]) {
 
     if(verbose) printf("===========\n");
     if(execute) {
+
+        if(cycles) {
+            runtime.max_cycles = cycles;
+        }
+
         if(!w_execute(&runtime)) {
             w_error("%u: executing failed :(", w_current_line(&runtime));
             return 1;
+        }
+
+        if(resume) {
+            w_int rcount = 0;
+            while(w_yielded(&runtime)) {
+                rcount++;
+                if(verbose)
+                    printf("Resume %d:\n", rcount);
+
+                /* You can make the YIELD() function return anything */
+                w_return_number(&runtime, rcount);
+
+                if(!w_resume(&runtime)) {
+                    w_error("%u: resume failed :(", w_current_line(&runtime));
+                    return 1;
+                }
+            }
+        } else if(w_yielded(&runtime) && verbose) {
+            printf("script ended in a yielded state\n");
         }
     }
 

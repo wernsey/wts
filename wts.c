@@ -7,28 +7,39 @@ WTS - What The Script!?
 /**
  * # TODOs and Ideas
  *
- *  [x] I need to restore the `w_gosub()` API function to call script procs from a C program.
- *      [x] I intend to rename it to `w_call()`. *
- *      [ ] How would you deal with array and dict arguments?
- *      [x] Now that `w_call()` is fixed, I need to fix `bif_call()`
- *  [ ] Need some API functions to manipulate arrays and dicts.
+ *  [ ] How would you deal with array and dict argumentsin `w_call()`?
+ *  [ ] Need some other API functions to manipulate arrays and dicts.
  *      * I think the best way would be to get the array/dict to the top of the stack,
  *        retrieve it as a `W_value` pointer, and then manipulate it from there.
- *  [ ] A *YIELD* mechanism for cooperative multitasking
+ *  [x] A *YIELD* mechanism for cooperative multitasking
  *      * It should take the form of a `w_yield()` function in the API, that puts the
  *        interpreter in a YIELDED state.
  *      * There should be a `YIELD` built-in function that scripts can use.
  *      * There should be a `w_resume()` API function to get the yielded interpreter out
  *        of the YIELDED state.
- *  [ ] You should be able to tell the interpreter to *YIELD* after a certain number of
+ *  [x] You should be able to tell the interpreter to *YIELD* after a certain number of
  *      instructions for the case where a haywire script goes into an infinite loop.
+ *  [ ] I'm going back and forth as to whether the global variables should be stored in
+ *      a dict rather than on the "stack" as it's currently done.
+ *      * I've been thinking that the runtime could be used as a simple in-memory database,
+ *        but it would require changes to the way variables are stored.
+ *      * Pros:
+ *          - Variables can keep their values between different scripts. Currently variables
+ *            are stored in the order in which they appear, so variable `X` in one script
+ *            might not be in the same place where `X` is in another.
+ *          - `w_set_variable()` will work, even if the variable isn't used in the script.
+ *      * Cons:
+ *          - Performance overhead of doing a hash table lookup for every set/get of a
+ *            global variable.
  *  [ ] Do we need some Array functions?
  *      * `FIND(A, item)` that returns the index of `item` if it's in `A`, 0 otherwise.
  *        Can we make it find the key if `A` is a dict?
- *      * `DELETE(A,index)` that shifts all items above index down by one and decrements `A->dim`
+ *      * `DELETE(A,index)` that shifts all items above index down by one and decrements `A->dim`.
+ *        It ought to also work on dicts, though I suspect I'll need to add a _tombstone_ type.
  *      * `INSERT(A,index,value)` - sounds useful, but it is now starting to add lots of complexity.
  *        It will need to REDIM internally.
  *      * `SORT(A)` that sorts the array by values.
+ *      * `SHUFFLE(A)` shuffles the array.
  *      * `REVERSE(A)` reverses all the items in an array.
  *      * ~~`HEAD()` and `TAIL()` - same as the list functions.~~
  *  [x] Actually, I need a `int w_value_cmp(W_value A, W_value B)` function that basically
@@ -2936,6 +2947,8 @@ int w_init_runtime(W_runtime *rt, W_bytecode *bc) {
     rt->pc = 0;
     rt->fp = 0;
     rt->bp = 0;
+    rt->state = W_STATE_OK;
+    rt->max_cycles = 0;
 
     hdr = REAL_ADDR(bc->rom, 0);
     rt->code = REAL_ADDR(bc->rom, hdr->code_offset);
@@ -3009,7 +3022,7 @@ static int valid_operand(W_value *v) {
 }
 
 static int run(W_runtime *rt, w_ptr pc) {
-    w_uint opcode, operand = 0, ctr = 0, done = 0, tmp;
+    w_uint opcode, operand = 0, ctr = 0, tmp;
     W_value *var, *stack = rt->stack;
     HeapArray *array;
     w_int index;
@@ -3018,7 +3031,7 @@ static int run(W_runtime *rt, w_ptr pc) {
 
     assert(rt->ncode > 0);
 
-    while(!done && pc < rt->ncode) {
+    while(rt->state == W_STATE_OK && pc < rt->ncode) {
         opcode = decode(code, &pc, &operand);
 
         rt->pc = pc;
@@ -3030,7 +3043,7 @@ static int run(W_runtime *rt, w_ptr pc) {
 
         switch(opcode) {
             case I_NOP : break;
-            case I_END : done = 1; break;
+            case I_END : rt->state = W_STATE_HALTED; break;
 
             case I_PUSHN  :
                 if(rt->sp == MAX_STACK)
@@ -3392,6 +3405,10 @@ static int run(W_runtime *rt, w_ptr pc) {
             default:
                 return w_error("%u: unknown instruction %02X", find_line(rt, pc), opcode);
         }
+        if(rt->max_cycles > 0 && ctr >= rt->max_cycles) {
+            w_error("Yielding interpreter after %d cycles", ctr);
+            rt->state = W_STATE_LONGRUN;
+        }
     }
 
     return 1;
@@ -3399,10 +3416,36 @@ static int run(W_runtime *rt, w_ptr pc) {
 
 int w_execute(W_runtime *rt) {
     int rv;
+    if(rt->state == W_STATE_HALTED)
+        return 0;
+
+    if(w_yielded(rt))
+        return w_resume(rt);
+
     rt->sp = 0;
     rv = run(rt, 0);
-    assert(rt->sp == 0 || rv != 0); /* rv->sp should be 0, unless rv != 0 */
+#ifndef NDEBUG
+    if(rv != 0 && !w_yielded(rt)) {
+        /* Make sure the stack is where it started */
+        assert(rt->sp == 0);
+    }
+#endif
     return rv;
+}
+
+int w_yield(W_runtime *rt) {
+    rt->state = W_STATE_YIELDED;
+    return 1;
+}
+
+int w_yielded(W_runtime *rt) {
+    return rt->state == W_STATE_YIELDED || rt->state == W_STATE_LONGRUN;
+}
+
+int w_resume(W_runtime *rt) {
+    if(!w_yielded(rt)) return 0;
+    rt->state = W_STATE_OK;
+    return run(rt, rt->pc);
 }
 
 int w_start_call(W_runtime *rt, const char *sub, W_caller *caller) {
@@ -3410,6 +3453,14 @@ int w_start_call(W_runtime *rt, const char *sub, W_caller *caller) {
     W_meta_header *metahdr = (W_meta_header *)rt->meta;
 
     assert(rt->ncode > 0 && *((w_uint*)&rt->code[rt->ncode-2]) == I_END);
+
+    if(w_yielded(rt)) {
+        w_error("w_start_call: interpreter is yielded");
+        return 0;
+    }
+    /* caveat: rt->state might be W_STATE_HALTED because of an earlier error,
+    but I'm going to assume that the error's been handled properly */
+    rt->state = W_STATE_OK;
 
     caller->dest = 0xFFFF;
     a = metahdr->procs;
@@ -3434,7 +3485,7 @@ int w_start_call(W_runtime *rt, const char *sub, W_caller *caller) {
     return 1;
 }
 
-void w_finish_call(W_runtime *rt, W_caller *caller) {
+void w_call_restore(W_runtime *rt, W_caller *caller) {
     rt->pc = caller->savpc;
     rt->fp = caller->savfp;
     rt->bp = caller->savbp;
@@ -3447,7 +3498,11 @@ int w_do_call(W_runtime *rt, W_caller *caller) {
     nargs = rt->sp - caller->savsp;
 
     if(rt->sp >= MAX_STACK - 1){
-        w_error("w_call: stack overflow @%d", __LINE__);
+        w_error("w_do_call: stack overflow @%d", __LINE__);
+        goto cleanup;
+    }
+    if(w_yielded(rt)) {
+        w_error("w_do_call: interpreter is yielded");
         goto cleanup;
     }
 
@@ -3467,7 +3522,7 @@ int w_do_call(W_runtime *rt, W_caller *caller) {
     rv = run(rt, caller->dest);
 
 cleanup:
-    w_finish_call(rt, caller);
+    w_call_restore(rt, caller);
 
     return rv;
 }
@@ -3489,7 +3544,7 @@ int w_call(W_runtime *rt, const char *sub, const char *argspec, ...) {
 
         if(rt->sp == MAX_STACK) {
             w_error("w_call: stack overflow @%d", __LINE__);
-            w_finish_call(rt, &caller);
+            w_call_restore(rt, &caller);
             return 0;
         }
 
@@ -3505,7 +3560,7 @@ int w_call(W_runtime *rt, const char *sub, const char *argspec, ...) {
             var->v.sp = rt_alloc(rt, HO_STRING, len + 1);
             if(!var->v.sp) {
                 w_error("w_call: out of runtime memory");
-                w_finish_call(rt, &caller);
+                w_call_restore(rt, &caller);
                 return 0;
             }
             var->type = WV_DSTR;
@@ -3533,7 +3588,7 @@ int w_calla(W_runtime *rt, const char *sub, int argc, W_value *argv) {
 
         if(rt->sp == MAX_STACK) {
             w_error("w_call: stack overflow @%d", __LINE__);
-            w_finish_call(rt, &caller);
+            w_call_restore(rt, &caller);
             return 0;
         }
 
@@ -3959,6 +4014,16 @@ static int bif_iif(W_runtime *rt, int argc, W_value *argv) {
         return w_return_val(rt, &argv[1]);
     else
         return w_return_val(rt, &argv[2]);
+}
+
+/**
+ * `YIELD()`
+ * :   Yields the interpreter.
+ */
+static int bif_yield(W_runtime *rt, int argc, W_value *argv) {
+    (void)argc;
+    (void)argv;
+    return w_yield(rt);
 }
 
 /*
@@ -4414,7 +4479,7 @@ static int bif_gc(W_runtime *rt, int argc, W_value *argv) {
 
 /**
  * `VSET(varname, value)`
- * :   Sets a variable named `varname` to `value`.
+ * :   Sets a global variable named `varname` to `value`.
  *
  *     For example, `VSET("var", "a value")` has the same effect as
  *     `var = "a value"`, though with a slight performance penalty.
@@ -4439,7 +4504,7 @@ static int bif_vset(W_runtime *rt, int argc, W_value *argv) {
 
 /**
  * `VGET(varname)`
- * :   Retrieves the value of a variable named `varname`.
+ * :   Retrieves the value of a global variable named `varname`.
  *
  *     For example, `PRINT VGET("var")` has the same effect as
  *     `PRINT var`, though with a slight performance penalty.
@@ -4493,6 +4558,7 @@ void w_init_stdlib() {
     w_add_function("INSTR", bif_instr);
     w_add_function("MATCH", bif_match);
     w_add_function("IIF", bif_iif);
+    w_add_function("YIELD", bif_yield);
     w_add_function("CALL", bif_call);
     w_add_function("GC", bif_gc);
     w_add_function("VSET", bif_vset);

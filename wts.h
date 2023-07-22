@@ -42,7 +42,7 @@ extern "C" {
  * :    Unsigned 16-bit integer
  * `w_ptr`
  * :    _Pointer_ type - an unsigned 16-bit integer index into either the VM's ROM or RAM
- * `typedef enum {WV_NUM, WV_DSTR, WV_CSTR, WV_PTR} W_type`
+ * `typedef enum {WV_NUM, WV_DSTR, WV_CSTR, WV_ARR, WV_DICT, WV_CONS, WV_PTR} W_type`
  * :    Types of variables/constants stored in the interpreter.
  *
  *      `WV_NUM` is for numeric types.
@@ -52,6 +52,10 @@ extern "C" {
  *      bytecode that are not garbage collected.
  *
  *      `WV_ARR` is used for array values.
+ *
+ *      `WV_DICT` is used for dictionary objects values.
+ *
+ *      `WV_CONS` is used internally to store lists.
  *
  *      `WV_PTR` is a pointer type that is only used internally (It is actually a 16-bit
  *      index into either the interpreter's RAM or ROM, depending on context).
@@ -92,14 +96,36 @@ typedef struct W_value {
 } W_value;
 
 /**
+ * ### `enum W_rt_state`
+ *
+ * State the interpreter could be in:
+ *
+ * * `W_STATE_OK` - interpreter is ready
+ * * `W_STATE_HALTED` - interpreter reached the end of a script
+ * * `W_STATE_YIELDED` - interpreter is in a _yielded_ state.
+ * * `W_STATE_LONGRUN` - interpreter was yielded because the script
+ *        had too many instructions to execute.
+ */
+enum W_rt_state {
+    W_STATE_OK = 0,
+    W_STATE_HALTED,
+    W_STATE_YIELDED,
+    W_STATE_LONGRUN
+};
+
+/**
  * ### `typedef struct W_runtime W_runtime`
  *
  * Runtime data structure of the virtual machine.
+ *
+ * It has these members:
  */
 typedef struct W_runtime {
 
+    /** * `W_bytecode *bc` - the current bytecode being executed */
     W_bytecode *bc;
 
+    /** * `unsigned char ram[W_MAX_RAM]` - the RAM of the virtual machine */
     unsigned char ram[W_MAX_RAM];
 
     unsigned char *code;
@@ -112,6 +138,12 @@ typedef struct W_runtime {
     W_value *stack;
 
     w_ptr sp, fp, bp, pc;
+
+    /** * `enum W_rt_state state` - the state of the interpreter. See above. */
+    enum W_rt_state state;
+
+    /** * `w_uint max_cycles` - maximum number of cycles the interpreter should run */
+    w_uint max_cycles;
 
 } W_runtime;
 
@@ -235,6 +267,9 @@ int w_load_bytecode(W_bytecode *bc, const char *filename);
  *
  * * `int w_init_runtime(W_runtime *rt, W_bytecode *bc)`
  * * `int w_execute(W_runtime *rt)`
+ * * `int w_yield(W_runtime *rt)`
+ * * `int w_yielded(W_runtime *rt)`
+ * * `int w_resume(W_runtime *rt)`
  * * `int w_show_variables(W_runtime *rt)`
  *
  * A `W_runtime` object is required to store the variables and stack and
@@ -251,29 +286,72 @@ int w_load_bytecode(W_bytecode *bc, const char *filename);
  * the runtime through the print function `w_print_fun`.
  */
 int w_init_runtime(W_runtime *rt, W_bytecode *bc);
+
 int w_execute(W_runtime *rt);
+
+int w_yield(W_runtime *rt);
+
+int w_yielded(W_runtime *rt);
+
+int w_resume(W_runtime *rt);
+
 int w_show_variables(W_runtime *rt);
+
+/**
+ * ## Calling procs in a script
+ *
+ * * `typedef struct W_caller W_caller`
+ * * `int w_start_call(W_runtime *rt, const char *proc, W_caller *caller)`
+ * * `void w_call_restore(W_runtime *rt, W_caller *caller)`
+ * * `int w_do_call(W_runtime *rt, W_caller *caller)`
+ * * `int w_call(W_runtime *rt, const char *proc, const char *argspec, ...)`
+ * * `int w_calla(W_runtime *rt, const char *proc, int argc, W_value *argv)`
+ *
+ * `w_start_call()` gets the interpreter ready to execute a call. It searches
+ * the bytecode loaded into `rt` for a procedure named `proc` and saves the
+ * registers into the structure pointed to by `caller`.
+ *
+ * The next step is to push all the parameters for the proc onto the stack.
+ *
+ * When the parameters have been pushed, use `w_do_call()` to execute the proc.
+ *
+ * `w_call_restore()` restores the registers. It is called by `w_do_call()`
+ * automatically, so doesn't need to be called under normal circumstances. It is
+ * provided to abort the call if an error condition occurs while pushing the
+ * arguments onto the stack.
+ *
+ * `w_call()` and `w_calla()` are convenience functions that wrap around these
+ * functions to simplify calling procedures.
+ *
+ */
 
 typedef struct W_caller {
     w_ptr dest;
     w_ptr savsp, savbp, savfp, savpc;
 } W_caller;
 
-int w_start_call(W_runtime *rt, const char *sub, W_caller *caller);
+int w_start_call(W_runtime *rt, const char *proc, W_caller *caller);
 
-void w_finish_call(W_runtime *rt, W_caller *caller);
+void w_call_restore(W_runtime *rt, W_caller *caller);
 
 int w_do_call(W_runtime *rt, W_caller *caller);
 
-/* TODO: Document w_call */
-int w_call(W_runtime *rt, const char *sub, const char *argspec, ...);
+int w_call(W_runtime *rt, const char *proc, const char *argspec, ...);
 
-int w_calla(W_runtime *rt, const char *sub, int argc, W_value *argv);
+int w_calla(W_runtime *rt, const char *proc, int argc, W_value *argv);
 
 /**
+ * ## Manipulating variables in the interpreter
+ *
+ * * `int w_value_cmp(W_runtime *rt, W_value *p, W_value *q)`
+ *
+ * `w_value_cmp` compares two `W_value` objects in the interpreter. It returns 0 if the two
+ * values are the same, a positive integer if `a` comes _after_ `b` and a negative integer
+ * if `a` comes _before_ `b`
+ *
  * ### Getting variables from the interpreter
  *
- * These functions searches the runtime `rt` for a variable named `name`:
+ * These functions searches the runtime `rt` for a global variable named `name`:
  *
  * * `W_value *w_get_variable(W_runtime *rt, const char *name)`
  * * `const char *w_get_variable_string(W_runtime *rt, const char *name, char buffer[], unsigned int bufsize)`
@@ -290,6 +368,8 @@ int w_calla(W_runtime *rt, const char *sub, int argc, W_value *argv);
  *
  * The third version returns it as a numeric value.
  */
+int w_value_cmp(W_runtime *rt, W_value *p, W_value *q);
+
 W_value *w_get_variable(W_runtime *rt, const char *name);
 const char *w_get_variable_string(W_runtime *rt, const char *name, char buffer[], unsigned int bufsize);
 w_int w_get_variable_number(W_runtime *rt, const char *name);
@@ -312,8 +392,6 @@ w_int w_get_variable_number(W_runtime *rt, const char *name);
 int w_set_variable_stringl(W_runtime *rt, const char *name, const char *str, unsigned int len);
 int w_set_variable_string(W_runtime *rt, const char *name, const char *str);
 int w_set_variable_number(W_runtime *rt, const char *name, w_int num);
-
-int w_value_cmp(W_runtime *rt, W_value *p, W_value *q);
 
 /**
  * ## Adding functions to the interpreter
