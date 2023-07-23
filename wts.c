@@ -7,8 +7,6 @@ WTS - What The Script!?
 /**
  * # TODOs and Ideas
  *
- *  [ ] How would you deal with array and dict argumentsin `w_call()`?
- *      * I'm starting to think the answer is "you don't"
  *  [ ] Need some other API functions to manipulate arrays and dicts.
  *      * I think the best way would be to get the array/dict to the top of the stack,
  *        retrieve it as a `W_value` pointer, and then manipulate it from there.
@@ -17,24 +15,20 @@ WTS - What The Script!?
  *      * I've been thinking that the runtime could be used as a simple in-memory database,
  *        but it would require changes to the way variables are stored.
  *      * Pros:
- *          - Variables can keep their values between different scripts. Currently variables
- *            are stored in the order in which they appear, so variable `X` in one script
- *            might not be in the same place where `X` is in another.
+ *          - Variables can keep their values between different scripts. Currently variable
+ *            `X` in one script has no relation to a variable `X` in another.
  *          - `w_set_variable()` will work even if the variable isn't used in the script.
  *      * Cons:
  *          - Performance overhead of doing a hash table lookup for every set/get of a
  *            global variable.
- *  [ ] Do we need some Array functions?
- *      * ~~`FIND(A, item)` that returns the index of `item` if it's in `A`, 0 otherwise.~~
- *        ~~Can we make it find the key if `A` is a dict?~~
- *      * `DELETE(A,index)` that shifts all items above index down by one and decrements `A->dim`.
- *        It ought to also work on dicts, though I suspect I'll need to add a _tombstone_ type.
- *      * `INSERT(A,index,value)` - sounds useful, but it is now starting to add lots of complexity.
- *        It will need to REDIM internally.
- *      * ~~`SORT(A)` that sorts the array by values.~~
- *      * ~~`SHUFFLE(A)` shuffles the array.~~
- *      * ~~`REVERSE(A)` reverses all the items in an array.~~
- *      * ~~`HEAD()` and `TAIL()` - same as the list functions.~~
+ *          - you can't use `WV_CSTR` strings as keys into the dicts, because they don't
+ *            carry with the runtime (see my notes in `dict_put`).
+ *  [x] Do we need some more Array functions?
+ *      * ~~`DELETE(A,index)` that shifts all items above index down by one and decrements `A->dim`.~~
+ *        ~~It ought to also work on dicts, though I suspect I'll need to add a _tombstone_ type.~~
+ *      * ~~`INSERT(A,index,value)` - sounds useful, but it is now starting to add lots of complexity.~~
+ *        ~~It will need to REDIM internally.~~
+ *      * I've decided against these: They just add too much complexity, for both arrays and dicts
  *  [ ] API functions that rely on `FILE*` arguments should be reconsidered so
  *      that it could be used where filesystems are unavailable:
  *      * There ought to be variants of the `w_save_bytecode()` and `w_load_bytecode()`
@@ -3398,7 +3392,7 @@ static int run(W_runtime *rt, w_ptr pc) {
         }
         if(rt->max_cycles > 0 && ctr >= rt->max_cycles) {
             w_error("Yielding interpreter after %d cycles", ctr);
-            rt->state = W_STATE_LONGRUN;
+            rt->state = W_STATE_PREEMPT;
         }
     }
 
@@ -3430,7 +3424,7 @@ int w_yield(W_runtime *rt) {
 }
 
 int w_yielded(W_runtime *rt) {
-    return rt->state == W_STATE_YIELDED || rt->state == W_STATE_LONGRUN;
+    return rt->state == W_STATE_YIELDED || rt->state == W_STATE_PREEMPT;
 }
 
 int w_resume(W_runtime *rt) {
@@ -3485,6 +3479,7 @@ void w_call_restore(W_runtime *rt, W_caller *caller) {
 
 int w_do_call(W_runtime *rt, W_caller *caller) {
     int rv = 0, nargs = 0;
+    enum W_rt_state save_state = rt->state;
 
     nargs = rt->sp - caller->savsp;
 
@@ -3511,6 +3506,7 @@ int w_do_call(W_runtime *rt, W_caller *caller) {
     rt->sp++;
 
     rv = run(rt, caller->dest);
+    rt->state = save_state;
 
 cleanup:
     w_call_restore(rt, caller);
@@ -3518,28 +3514,37 @@ cleanup:
     return rv;
 }
 
+W_value *w_push(W_runtime *rt) {
+    W_value *var;
+    if(rt->sp == MAX_STACK) {
+        w_error("w_call: stack overflow @%d", __LINE__);
+        return NULL;
+    }
+    var = &rt->stack[rt->sp++];
+    var->type = WV_NUM;
+    var->v.n = 0;
+    return var;
+}
+
 int w_call(W_runtime *rt, const char *sub, const char *argspec, ...) {
     W_caller caller;
-
     va_list ap;
 
-    int rv = w_start_call(rt, sub, &caller);
+    int rv = w_start_call(rt, sub, &caller), ready = 1;
 
     if(rv != 1)
         return rv;
 
     va_start(ap, argspec);
-    for(; argspec[0]; argspec++) {
+    for(; argspec[0] && ready; argspec++) {
         W_value *var;
         if(isspace(argspec[0])) continue;
 
-        if(rt->sp == MAX_STACK) {
-            w_error("w_call: stack overflow @%d", __LINE__);
-            w_call_restore(rt, &caller);
-            return 0;
+        var = w_push(rt);
+        if(!var) {
+            ready = 0;
+            break;
         }
-
-        var = &rt->stack[rt->sp];
 
         if(argspec[0] == 'i') {
             var->type = WV_NUM;
@@ -3551,17 +3556,21 @@ int w_call(W_runtime *rt, const char *sub, const char *argspec, ...) {
             var->v.sp = rt_alloc(rt, HO_STRING, len + 1);
             if(!var->v.sp) {
                 w_error("w_call: out of runtime memory");
-                w_call_restore(rt, &caller);
-                return 0;
+                ready = 0;
+                break;
             }
             var->type = WV_DSTR;
             out = REAL_ADDR(rt->ram, var->v.sp + sizeof(struct HeapObj));
             memcpy(out, s, len);
             out[len] = '\0';
         }
-        rt->sp++;
     }
     va_end(ap);
+
+    if(!ready) {
+        w_call_restore(rt, &caller);
+        return 0;
+    }
 
     return w_do_call(rt, &caller);
 }
@@ -3575,15 +3584,9 @@ int w_calla(W_runtime *rt, const char *sub, int argc, W_value *argv) {
         return rv;
 
     for(i = 0; i < argc; i++) {
-        W_value *var;
-
-        if(rt->sp == MAX_STACK) {
-            w_error("w_call: stack overflow @%d", __LINE__);
-            w_call_restore(rt, &caller);
+        W_value *var = w_push(rt);
+        if(!var)
             return 0;
-        }
-
-        var = &rt->stack[rt->sp++];
         *var = argv[i];
     }
 
@@ -4451,7 +4454,7 @@ static int bif_match(W_runtime *rt, int argc, W_value *argv) {
 /**
  * ## Array functions
  *
- * `COPY(A, v)`
+ * `COPY(A)`
  * :    Copies (shallow copy) an array or dictionary `A`.
  */
 static int bif_copy(W_runtime *rt, int argc, W_value *argv) {
@@ -4540,7 +4543,9 @@ static int bif_sort(W_runtime *rt, int argc, W_value *argv) {
     if(argc > 0 && w_is_array(&argv[0])) {
         int i, j;
         HeapArray *array = REAL_ADDR(rt->ram, argv[0].v.ap);
-        /* FIXME: bubblesort bad, but the standard `qsort()` doesn't help here */
+        /* FIXME: bubblesort bad, but the standard `qsort()` doesn't help here.
+        (the problem is that there's no way to pass `rt` to `w_value_cmp` if I were to
+        use it in `qsort()`) */
         for(i = 0; i < array->dim - 1; i++) {
             for(j = i+1; j < array->dim; j++) {
                 if(w_value_cmp(rt, &array->elements[i], &array->elements[j]) > 0) {
@@ -4578,6 +4583,10 @@ static int bif_reverse(W_runtime *rt, int argc, W_value *argv) {
 /**
  * `SHUFFLE(A)`
  * :    Shuffles the array `A` in-place.
+ *
+ *      It uses the [Fisher-Yates shuffle][shuffle] algorithm.
+ *
+ * [shuffle]: https://en.wikipedia.org/wiki/Fisher%E2%80%93Yates_shuffle
  */
 static int bif_shuffle(W_runtime *rt, int argc, W_value *argv) {
     if(argc > 0 && w_is_array(&argv[0])) {

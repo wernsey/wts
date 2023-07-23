@@ -103,14 +103,15 @@ typedef struct W_value {
  * * `W_STATE_OK` - interpreter is ready
  * * `W_STATE_HALTED` - interpreter reached the end of a script
  * * `W_STATE_YIELDED` - interpreter is in a _yielded_ state.
- * * `W_STATE_LONGRUN` - interpreter was yielded because the script
- *        had too many instructions to execute.
+ * * `W_STATE_PREEMPT` - interpreter was yielded because the script
+ *        had too many instructions to execute. See the `max_cycles`
+ *        member of `W_runtime`
  */
 enum W_rt_state {
     W_STATE_OK = 0,
     W_STATE_HALTED,
     W_STATE_YIELDED,
-    W_STATE_LONGRUN
+    W_STATE_PREEMPT
 };
 
 /**
@@ -137,6 +138,7 @@ typedef struct W_runtime {
     W_value *variables;
     W_value *stack;
 
+    /** * `w_ptr sp, fp, bp, pc` - Stack pointer, frame pointer, base pointer and program counter registers of the VM */
     w_ptr sp, fp, bp, pc;
 
     /** * `enum W_rt_state state` - the state of the interpreter. See above. */
@@ -302,6 +304,7 @@ int w_show_variables(W_runtime *rt);
  *
  * * `typedef struct W_caller W_caller`
  * * `int w_start_call(W_runtime *rt, const char *proc, W_caller *caller)`
+ * * `W_value *w_push(W_runtime *rt)`
  * * `void w_call_restore(W_runtime *rt, W_caller *caller)`
  * * `int w_do_call(W_runtime *rt, W_caller *caller)`
  * * `int w_call(W_runtime *rt, const char *proc, const char *argspec, ...)`
@@ -312,6 +315,8 @@ int w_show_variables(W_runtime *rt);
  * registers into the structure pointed to by `caller`.
  *
  * The next step is to push all the parameters for the proc onto the stack.
+ * `w_push()` will push a parameter with value 0 onto the stack. You can change
+ * this value to the actual value of the argument.
  *
  * When the parameters have been pushed, use `w_do_call()` to execute the proc.
  *
@@ -331,6 +336,8 @@ typedef struct W_caller {
 } W_caller;
 
 int w_start_call(W_runtime *rt, const char *proc, W_caller *caller);
+
+W_value *w_push(W_runtime *rt);
 
 void w_call_restore(W_runtime *rt, W_caller *caller);
 

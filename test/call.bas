@@ -2,7 +2,8 @@
 
 proc foo(a, b, c)
     print "foo: initially:", a, ",", b, "and", c
-    call(@bar, 4,5,6)
+    # bar(a*2,b*2,(c+1)*2)
+    call(@bar, a*2,b*2,(c+1)*2)
     print "foo: afterwards:", a, ",", b, "and", c
 end
 
@@ -10,6 +11,6 @@ proc bar(a, b, c)
     print "bar: ", a, ",", b, "and", c
 end
 
-#call(@foo, 1,2,3)
+call(@foo, 1,2,3)
 
 print "nothing to see here"
