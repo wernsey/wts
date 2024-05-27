@@ -4,7 +4,15 @@
 #include <string.h>
 #include <time.h>
 
-#include "getopt.h"
+#if defined(__GNUC__)
+#  include <unistd.h>
+#else
+#  include "getopt.h"
+#endif
+
+#ifndef SETENV
+#define SETENV 0
+#endif
 
 #include "wts.h"
 
@@ -27,10 +35,14 @@ int register_io_funs(void);
  * `GETENV(var)`
  * :   Retrieves the value of the environment variable `var`.
  *
+ * `SETENV(var, val)`
+ * :   Sets the value of the environment variable `var` to `val`.
+ *
  */
 /* (they're declared at the bottom of this file) */
 static int bif_system(W_runtime *rt, int argc, W_value *argv);
 static int bif_getenv(W_runtime *rt, int argc, W_value *argv);
+static int bif_setenv(W_runtime *rt, int argc, W_value *argv);
 
 static void usage(const char *name, FILE *f, int more) {
     /* Why, yes, I did have fun with figlets. */
@@ -61,6 +73,7 @@ static void usage(const char *name, FILE *f, int more) {
         fprintf(f, " -I         : dump development Information about the interpreter\n");
         fprintf(f, " -R         : Resumes if the script ends in a yielded state\n");
         fprintf(f, " -M n       : Yields the interpreter after `n` cycles\n");
+        fprintf(f, " -S seed    : sets the Seed of srand()\n");
         fprintf(f, " -h         : displays this Help message\n");
     } else {
         fprintf(f, "Type:\n\t%s -h\nfor more information\n", name);
@@ -97,8 +110,9 @@ int main(int argc, char *argv[]) {
 #define MAX_CHK_VARS 8
     struct {char *var; enum {SET, GET} op; } chkvars[MAX_CHK_VARS];
     int nchkvars = 0;
-
-    while ((c = getopt(argc, argv, "b:c:DEiuvIC:s:r:hRM:")) != -1)
+    unsigned int seed = time(NULL);
+    
+    while ((c = getopt(argc, argv, "b:c:DEiuvIC:s:r:hRM:S:")) != -1) {
         switch (c) {
             case 'b': bfile = optarg; break;
             case 'c': cfile = optarg; break;
@@ -126,17 +140,23 @@ int main(int argc, char *argv[]) {
             case 'v': verbose++; break;
             case 'R': resume = 1; break;
             case 'M': cycles = atoi(optarg); break;
+            case 'S': seed = strtoul(optarg, NULL, 0); break;
             case 'I': w_details(); return 0;
             case 'h': usage(argv[0], stdout, 1); return 0;
             case '?':
             default: usage(argv[0], stderr, 0); return 1;
         }
+	}
 
-    srand(time(NULL));
+    if (verbose)
+		printf("seed: %u\n", seed);
+    
+    srand(seed);
     w_init_stdlib();
     if(!register_io_funs()
     || !w_add_function("SYSTEM", bif_system)
-    || !w_add_function("GETENV", bif_getenv)) {
+    || !w_add_function("GETENV", bif_getenv)
+    || !w_add_function("SETENV", bif_setenv)) {
         w_error("Unable to register built-in functions");
         return 1;
     }
@@ -186,6 +206,33 @@ int main(int argc, char *argv[]) {
         w_error("couldn't create runtime :(");
         return 1;
     }
+	
+	++optind;
+	w_dim(&runtime, argc - optind);
+	for(i = 0; optind < argc; optind++, i++) {			
+		if(verbose) printf("args[%d] = %s\n", i, argv[optind]);
+		if(!w_push_string(&runtime, argv[optind])
+			|| !w_array_set(&runtime, i)) {
+				w_error("unable to set args[%d] = %s", i, argv[optind]);
+		}
+	} 
+	w_set_variable(&runtime, "args");
+
+#if 0
+	w_dict(&runtime, 8);
+	w_push_string(&runtime, "A Value");
+	w_dict_set(&runtime, "first");
+	w_push_string(&runtime, "Another Value");
+	w_dict_set(&runtime, "second");
+	{
+		W_value *val = w_dict_get(&runtime, "second");
+		printf("@@@ second: `%s`\n", w_as_string(&runtime, val));
+		w_pop(&runtime);
+	}
+	w_push_string(&runtime, "Yet Another Value");
+	w_dict_set(&runtime, "third");
+	w_set_variable(&runtime, "dict_demo");
+#endif
 
     for(i = 0; i < nchkvars; i++) {
         int result;
@@ -203,11 +250,6 @@ int main(int argc, char *argv[]) {
         if(!result) {
             w_error("Unable to set variable `%s` to value `%s`", var, val);
             return 1;
-        } else if(verbose && result == -1) {
-            /* A -1 does not really count as an error - It just means that
-                the variable you're trying to set is not referenced in the
-                script, so the interpreter can't do anything with it. */
-            printf("No variable `%s` in runtime\n", var);
         }
     }
 
@@ -265,11 +307,11 @@ int main(int argc, char *argv[]) {
     }
 
     for(i = 0; i < nchkvars; i++) {
-        char *var, buf[W_STR_SIZE+1];
+        char *var;
         const char *val;
         if(chkvars[i].op != GET) continue;
         var = chkvars[i].var;
-        val = w_get_variable_string(&runtime, var, buf, sizeof(buf));
+        val = w_get_variable_string(&runtime, var);
         printf("%s = '%s'\n", var, val);
     }
 
@@ -299,4 +341,19 @@ static int bif_getenv(W_runtime *rt, int argc, W_value *argv) {
     if(!env)
         return w_return_string(rt, "");
     return w_return_string(rt, env);
+}
+
+static int bif_setenv(W_runtime *rt, int argc, W_value *argv) {
+#if SETENV	
+    const char *env, *val;
+    if(argc != 2 || !w_is_string(&argv[0]))
+        return w_error("%u: SETENV() expects two arguments", w_current_line(rt));
+    env = w_as_string(rt, &argv[0]);
+    val = w_as_string_cvrt(rt, &argv[1]);
+    return setenv(env, val, 1) == 0;
+#else
+	/* TODO: Some compilers have a `putenv()` that can be used... */
+	(void)argc, (void)argv;
+	return w_error("%u: SETENV() not supported", w_current_line(rt));
+#endif	
 }

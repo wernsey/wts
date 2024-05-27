@@ -132,11 +132,13 @@ typedef struct W_runtime {
     unsigned char *code;
     char *meta;
 
-    w_uint nvars, ncode;
+    w_uint ncode;
     w_ptr bump, heap;
-
+        
     W_value *variables;
     W_value *stack;
+	
+	W_value *globals;
 
     /** * `w_ptr sp, fp, bp, pc` - Stack pointer, frame pointer, base pointer and program counter registers of the VM */
     w_ptr sp, fp, bp, pc;
@@ -339,6 +341,14 @@ int w_start_call(W_runtime *rt, const char *proc, W_caller *caller);
 
 W_value *w_push(W_runtime *rt);
 
+W_value *w_push_string(W_runtime *rt, const char *str);
+
+W_value *w_push_number(W_runtime *rt, w_int num);
+
+W_value *w_pop(W_runtime *rt);
+
+/* w_dim() and w_dict() actually belong with w_push() */
+
 void w_call_restore(W_runtime *rt, W_caller *caller);
 
 int w_do_call(W_runtime *rt, W_caller *caller);
@@ -350,7 +360,7 @@ int w_calla(W_runtime *rt, const char *proc, int argc, W_value *argv);
 /**
  * ## Manipulating variables in the interpreter
  *
- * * `int w_value_cmp(W_runtime *rt, W_value *p, W_value *q)`
+ * * `int w_value_cmp(W_runtime *rt, const W_value *p, const W_value *q)`
  *
  * `w_value_cmp` compares two `W_value` objects in the interpreter. It returns 0 if the two
  * values are the same, a positive integer if `a` comes _after_ `b` and a negative integer
@@ -364,38 +374,47 @@ int w_calla(W_runtime *rt, const char *proc, int argc, W_value *argv);
  * * `const char *w_get_variable_string(W_runtime *rt, const char *name, char buffer[], unsigned int bufsize)`
  * * w_int w_get_variable_number(W_runtime *rt, const char *name)`
  *
- * The first version returns the variable as a `W_value`, or `NULL` if the variable is
- * not available in the runtime (which just means that the script does not refer to that variable).
+ * `w_get_variable()` finds the global variable, pushes it onto the stack and returns a 
  *
- * The second version returns it as a string value.
+ * `w_get_variable_string` uses `w_get_variable()` to find a variable, then pops it off the
+ * stack as a string value.
  *
  * The result is copied to `buffer`. The size of `buffer` is passed through `bufsize`.
  * It must have at least `W_STR_SIZE+1` bytes to ensure it will be able to hold any
  * string in the interpreter.
  *
- * The third version returns it as a numeric value.
+ * `w_get_variable_number()`uses `w_get_variable()` to find a variable, then pops it off the
+ * stack as a numeric value.
  */
 int w_value_cmp(W_runtime *rt, W_value *p, W_value *q);
 
 W_value *w_get_variable(W_runtime *rt, const char *name);
-const char *w_get_variable_string(W_runtime *rt, const char *name, char buffer[], unsigned int bufsize);
+const char *w_get_variable_string(W_runtime *rt, const char *name);
 w_int w_get_variable_number(W_runtime *rt, const char *name);
 
 /**
  * ###  Setting variables in the interprter
  *
  * These functions are used to set the value of a variable named `name` in a runtime:
- *
+ * 
+ * * `int w_set_variable(W_runtime *rt, const char *name)`
  * * `int w_set_variable_stringl(W_runtime *rt, const char *name, const char *str, unsigned int len)`
  * * `int w_set_variable_string(W_runtime *rt, const char *name, const char *str)`
  * * `int w_set_variable_number(W_runtime *rt, const char *name, w_int num)`
  *
- * The first two versions sets the variable to the string value `str`. If the length of
- * the string is  `len`.
+ * `w_set_variable()` pops a value off the top of the stack and 
+ * assigns its value to the global 
+ * 
+ * The other versions pushes a value on the stack and then calls
+ * `w_set_variable()`.
  *
+ * (It needs to use the stack like this so that the garbage collector
+ * can track the objects during the operation)
+ * 
  * They return 1 on success, -1 if the variable is not available in the runtime,
  * and 0 on error.
  */
+int w_set_variable(W_runtime *rt, const char *name);
 int w_set_variable_stringl(W_runtime *rt, const char *name, const char *str, unsigned int len);
 int w_set_variable_string(W_runtime *rt, const char *name, const char *str);
 int w_set_variable_number(W_runtime *rt, const char *name, w_int num);
@@ -436,24 +455,12 @@ void w_init_stdlib(void);
 /**
  * ### Getting function arguments
  *
- * * `const char *w_as_string_cvrt(W_runtime *rt, W_value *val, char buffer[], unsigned int bufsize)`
+ * * `const char *w_as_string_cvrt(W_runtime *rt, const W_value *val)`
  * * `const char *w_as_string(W_runtime *rt, W_value *val)`
  * * `w_int w_as_number(W_runtime *rt, W_value *val)`
  *
  * `w_as_string_cvrt` retrieves a value as a null terminated C-string. If the value is a number
  * it will convert the value to a string if it is a number.
- *
- * The `buffer` is used for temporarily storing the string value in certain circumstances:
- * If the value is a number, the string conversion will be stored in the buffer;
- * If the value is a _dynamic string_ then it will be copied into `buffer` so that
- * a subsequent garbage collection does not corrupt it.
- *
- * (_Constant string_ values are not copied to the buffer so don't rely on the return
- * value of `w_as_string_cvrt` to be `buffer`)
- *
- * The size of `buffer` must be passed through `bufsize`. The buffer must have at
- * least `W_STR_SIZE+1` bytes available to ensure it will be able to hold any string
- * in the interpreter.
  *
  * `w_as_string` will return the string value of a variable if it is a string type. If
  * the value is not a string, it will return "".
@@ -466,9 +473,9 @@ void w_init_stdlib(void);
  *
  * `w_as_number` retrieves a value as a `w_int` number.
  */
-const char *w_as_string_cvrt(W_runtime *rt, W_value *val, char buffer[], unsigned int bufsize);
-const char *w_as_string(W_runtime *rt, W_value *val);
-w_int w_as_number(W_runtime *rt, W_value *val);
+const char *w_as_string_cvrt(W_runtime *rt, W_value *val);
+const char *w_as_string(W_runtime *rt, const W_value *val);
+w_int w_as_number(W_runtime *rt, const W_value *val);
 
 /**
  * ### Checking types
@@ -489,10 +496,15 @@ int w_is_number(W_value *val);
 int w_is_array(W_value *val);
 int w_is_dict(W_value *val);
 
-/* TODO: documentation...
-The API itself might need some thinking */
+W_value *w_dim(W_runtime *rt, unsigned int len);
 int w_array_len(W_runtime *rt, W_value *arrayv);
 W_value *w_array_get(W_runtime *rt, W_value *arrayv, int elem);
+int w_array_set(W_runtime *rt, int elem);
+
+W_value *w_dict(W_runtime *rt, unsigned int icapacity);
+
+W_value *w_dict_get(W_runtime *rt, const char *key);
+int w_dict_set(W_runtime *rt, const char *key);
 
 /**
  * ### Setting the return value
@@ -500,7 +512,7 @@ W_value *w_array_get(W_runtime *rt, W_value *arrayv, int elem);
  * position 0. The functions in this section can be used to
  * manipulate that variable.
  *
- * * `int w_return_val(W_runtime *rt, W_value *val)`
+ * * `int w_return_val(W_runtime *rt, const W_value *val)`
  * * `int w_return_number(W_runtime *rt, w_int num)`
  * * `int w_return_stringl(W_runtime *rt, const char *str, unsigned int len)`
  * * `int w_return_string(W_runtime *rt, const char *str)`
@@ -514,7 +526,7 @@ W_value *w_array_get(W_runtime *rt, W_value *arrayv, int elem);
  * `w_return_alloc` allocates `len` bytes for a string return
  * value, but doesn't fill it. It returns `NULL` on error.
  */
-int w_return_val(W_runtime *rt, W_value *val);
+int w_return_val(W_runtime *rt, const W_value *val);
 int w_return_number(W_runtime *rt, w_int num);
 int w_return_stringl(W_runtime *rt, const char *str, unsigned int len);
 int w_return_string(W_runtime *rt, const char *str);
