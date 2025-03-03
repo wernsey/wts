@@ -1,27 +1,26 @@
-ifeq ($(COMPILER),clang)
-CC=clang
-else
-CC=gcc
-endif
+CC ?= gcc
+
+EXECUTABLE ?= wts
 
 thisfile = $(word $(words $(MAKEFILE_LIST)),$(MAKEFILE_LIST))
 
-CFLAGS=-Wall -Wextra -std=c89
+CFLAGS=-Wall -Wextra -pedantic -I include
 LDFLAGS=
 
-# Add your source files here:
-SOURCES=wts.c main.c getopt.c io.c
-OBJECTS=$(SOURCES:.c=.o)
+#CFLAGS += -std=c89
 
-EXECUTABLE=wts
+# Add your source files here:
+SOURCES=src/wts.c src/main.c src/io.c
 
 ifeq ($(OS),Windows_NT)
   EXECUTABLE:=$(EXECUTABLE).exe
 endif
 
+OBJECTS=$(SOURCES:.c=.o)
+
 ifeq ($(BUILD),debug)
 # Debug
-CFLAGS += -O0 -g
+CFLAGS += -O0 -g3
 LDFLAGS +=
 else
 # Release mode
@@ -40,14 +39,14 @@ $(EXECUTABLE): $(OBJECTS)
 .c.o:
 	$(CC) $(CFLAGS) -c $< -o $@
 
-wts.o: wts.c wts.h
-main.o: main.c getopt.h wts.h
-getopt.o: getopt.c
-io.o: io.c seqio.h
+src/wts.o: src/wts.c include/wts.h
+src/main.o: src/main.c include/getopt.h include/wts.h
+src/getopt.o: src/getopt.c
+src/io.o: src/io.c include/seqio.h
 
 docs: docs.md.html
 
-docs.md.html : wts.h wts.c main.c io.c
+docs.md.html : include/wts.h src/wts.c src/main.c src/io.c
 	@echo Generating docs...
 	@echo '<meta charset="utf-8">' > $@
 	@awk '/\/\*\*/{sub(/\/\*\*[[:space:]]*/,"");incomment=1} incomment && /\*\//{incomment=0;sub(/[[:space:]]*\*\/.*/,"");print} incomment && /^[[:space:]]*\*/{sub(/^[[:space:]]*\*[[:space:]]?/,""); print}' $^ >> $@
@@ -67,5 +66,5 @@ fixdos:
 	unix2dos *.c *.h
 
 clean:
-	-rm -f *.o $(EXECUTABLE)
+	-rm -f src/*.o $(EXECUTABLE)
 	-rm -f docs.md.html

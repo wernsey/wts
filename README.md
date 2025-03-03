@@ -72,6 +72,12 @@ file which will format the document when viewed in a browser.
 * <https://github.com/slviajero/tinybasic> - A small BASIC interpreter
   for embedded devices, based on the original [TinyBASIC][] from
   DrDobbs' Journal.
+* Some other small BASIC interpreters
+  * <https://codeberg.org/matthilde/mbasic>
+  * <https://gist.github.com/pmachapman/661f0fff9814231fde48> -
+     The comments say it's from "C Power User's Guide" by Herbert Schildt, 1988.
+     I found the book on [the Internet Archive](https://archive.org/details/cpowerusersguide00schi_0/mode/2up).
+     The sourcecode is also [here](https://github.com/generalram/cpowerusers/blob/master/CHAP7.C)
 
 [weird-machines]: https://begriffs.com/posts/2018-11-15-c-portability.html
 [TinyBASIC]: https://en.wikipedia.org/wiki/Tiny_BASIC

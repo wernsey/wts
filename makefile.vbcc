@@ -3,11 +3,11 @@ CC=vc +kick13
 
 thisfile = $(word $(words $(MAKEFILE_LIST)),$(MAKEFILE_LIST))
 
-CFLAGS=
+CFLAGS=-Iinclude
 LDFLAGS=
 
 # Add your source files here:
-SOURCES=wts.c main.c getopt.c io.c
+SOURCES=src/wts.c src/main.c src/getopt.c src/io.c
 OBJECTS=$(SOURCES:.c=.o)
 
 EXECUTABLE=wts
@@ -33,12 +33,12 @@ $(EXECUTABLE): $(OBJECTS)
 .c.o:
 	$(CC) $(CFLAGS) -c $< -o $@
 
-wts.o: wts.c wts.h
-main.o: main.c getopt.h wts.h
-getopt.o: getopt.c
-io.o: io.c seqio.h
+src/wts.o: src/wts.c include/wts.h
+src/main.o: src/main.c include/getopt.h include/wts.h
+src/getopt.o: src/getopt.c
+src/io.o: src/io.c include/seqio.h
 
 .PHONY : clean
 
 clean:
-	-rm -f *.o $(EXECUTABLE) *.asm
+	-rm -f src/*.o $(EXECUTABLE) *.asm

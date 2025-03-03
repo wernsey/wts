@@ -4,11 +4,13 @@
 CC = wcc386
 LD = wlink
 
-cflags= 
-lflags= 
+# I don't know how to specify a stack size with Watcom,
+# so use W_REENTRANT=0 to avoid stack overflow errors
+cflags= /i=include /dW_REENTRANT=0
+lflags=
 
-source=wts.c main.c getopt.c io.c
-objects=wts.obj main.obj getopt.obj io.obj
+source = src\wts.c src\main.c src\getopt.c src\io.c
+objects = wts.obj main.obj getopt.obj io.obj
 
 #!if $d(DEBUG)
 #cflags= $(cflags) -N -y -v
@@ -24,9 +26,14 @@ wts.exe : $(objects)
 .c.obj:
 	$(CC) $(cflags) $<
 
-wts.obj: wts.c wts.h
-main.obj: main.c wts.h
-io.obj: io.c seqio.h
+wts.obj: src\wts.c include\wts.h
+	$(CC) $(cflags) src\wts.c
+main.obj: src\main.c include\wts.h
+	$(CC) $(cflags) src\main.c
+io.obj: src\io.c include\seqio.h
+	$(CC) $(cflags) src\io.c
+getopt.obj: src\getopt.c
+	$(CC) $(cflags) src\getopt.c
 
 clean: .symbolic
 	-del *.obj
