@@ -134,10 +134,10 @@ typedef struct W_runtime {
 
     w_uint ncode;
     w_ptr bump, heap;
-        
+
     W_value *variables;
     W_value *stack;
-	
+
 	W_value *globals;
 
     /** * `w_ptr sp, fp, bp, pc` - Stack pointer, frame pointer, base pointer and program counter registers of the VM */
@@ -275,6 +275,8 @@ int w_load_bytecode(W_bytecode *bc, const char *filename);
  * * `int w_yielded(W_runtime *rt)`
  * * `int w_resume(W_runtime *rt)`
  * * `int w_show_variables(W_runtime *rt)`
+ * * `const char *w_get_ram(W_runtime *rt, w_ptr *size)`
+ * * `void w_set_ram(W_runtime *rt, const char *ram, w_ptr size)`
  *
  * A `W_runtime` object is required to store the variables and stack and
  * of the virtual machine. It is initialised through `w_init_runtime`, which
@@ -288,6 +290,14 @@ int w_load_bytecode(W_bytecode *bc, const char *filename);
  *
  * `w_show_variables` will print the names and values of all the variables in
  * the runtime through the print function `w_print_fun`.
+ *
+ * `w_get_ram` retrieves a pointer to the VM's ram. The `size` parameter will contain
+ * the size of the memory. `w_set_ram` fills the VM's memory with the bytes pointed to
+ * by the `ram` parameter. These functions can be used to save and restore the
+ * state of the VM
+ *
+ * Care must be taken because it doesn't concern itself with the state of the other
+ * VM registers.
  */
 int w_init_runtime(W_runtime *rt, W_bytecode *bc);
 
@@ -300,6 +310,10 @@ int w_yielded(W_runtime *rt);
 int w_resume(W_runtime *rt);
 
 int w_show_variables(W_runtime *rt);
+
+const unsigned char *w_get_ram(W_runtime *rt, w_ptr *size);
+
+void w_set_ram(W_runtime *rt, const unsigned char *ram, w_ptr size);
 
 /**
  * ## Calling procs in a script
@@ -333,7 +347,7 @@ int w_show_variables(W_runtime *rt);
  */
 
 typedef struct W_caller {
-    w_ptr dest;
+    w_ptr dest, is_bif;
     w_ptr savsp, savbp, savfp, savpc;
 } W_caller;
 
@@ -374,7 +388,7 @@ int w_calla(W_runtime *rt, const char *proc, int argc, W_value *argv);
  * * `const char *w_get_variable_string(W_runtime *rt, const char *name, char buffer[], unsigned int bufsize)`
  * * w_int w_get_variable_number(W_runtime *rt, const char *name)`
  *
- * `w_get_variable()` finds the global variable, pushes it onto the stack and returns a 
+ * `w_get_variable()` finds the global variable, pushes it onto the stack and returns a
  *
  * `w_get_variable_string` uses `w_get_variable()` to find a variable, then pops it off the
  * stack as a string value.
@@ -396,21 +410,21 @@ w_int w_get_variable_number(W_runtime *rt, const char *name);
  * ###  Setting variables in the interprter
  *
  * These functions are used to set the value of a variable named `name` in a runtime:
- * 
+ *
  * * `int w_set_variable(W_runtime *rt, const char *name)`
  * * `int w_set_variable_stringl(W_runtime *rt, const char *name, const char *str, unsigned int len)`
  * * `int w_set_variable_string(W_runtime *rt, const char *name, const char *str)`
  * * `int w_set_variable_number(W_runtime *rt, const char *name, w_int num)`
  *
- * `w_set_variable()` pops a value off the top of the stack and 
- * assigns its value to the global 
- * 
+ * `w_set_variable()` pops a value off the top of the stack and
+ * assigns its value to the global
+ *
  * The other versions pushes a value on the stack and then calls
  * `w_set_variable()`.
  *
  * (It needs to use the stack like this so that the garbage collector
  * can track the objects during the operation)
- * 
+ *
  * They return 1 on success, -1 if the variable is not available in the runtime,
  * and 0 on error.
  */
@@ -517,6 +531,7 @@ int w_dict_set(W_runtime *rt, const char *key);
  * * `int w_return_stringl(W_runtime *rt, const char *str, unsigned int len)`
  * * `int w_return_string(W_runtime *rt, const char *str)`
  * * `char *w_return_alloc(W_runtime *rt, unsigned int len)`
+ * * `W_value *w_get_return(W_runtime *rt)`
  *
  * `w_return_val` sets the return value of a function to a `W_value`.
  * `w_return_number` sets it to a number. `w_return_stringl` and
@@ -525,12 +540,17 @@ int w_dict_set(W_runtime *rt, const char *key);
  *
  * `w_return_alloc` allocates `len` bytes for a string return
  * value, but doesn't fill it. It returns `NULL` on error.
+ *
+ * `w_get_return` returns a pointer to where the return value is stored
+ * in the runtime
  */
 int w_return_val(W_runtime *rt, const W_value *val);
 int w_return_number(W_runtime *rt, w_int num);
 int w_return_stringl(W_runtime *rt, const char *str, unsigned int len);
 int w_return_string(W_runtime *rt, const char *str);
 char *w_return_alloc(W_runtime *rt, unsigned int len);
+
+W_value *w_get_return(W_runtime *rt);
 
 /**
  * ### Handling errors

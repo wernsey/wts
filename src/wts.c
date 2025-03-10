@@ -42,6 +42,7 @@ WTS - What The Script!?
  *        write and read the bytecode to.
  *      * I've considered [_frobbing_][memfrob] the string constants in the saved bytecode,
  *        but it seems superfluous
+ *  [x] It ought to be possible to save the VM's RAM to a file and restore it later.
  *  [ ] I wonder how difficult it could be to turn into an [Actually Portable Executable][ape].
  *      See also [cosmopolitan][]
  *
@@ -76,8 +77,28 @@ to check whether memory does not get trashed */
 #  define STRESS_PERCENTAGE 30
 #endif
 
+/* Set STD_IO_FUNS to 0 to omit PRINT and INPUT from the
+ * standard library, for cases when you're embedding the
+ * interpreter in another program that has its own IO
+ *
+ * TODO: Maybe PRINT and INPUT should be moved to *main.c*
+ */
+#ifndef STD_IO_FUNS
+#  define STD_IO_FUNS 1
+#endif
+
 /* Version number written to the bytecode file */
 #define FILE_VERSION 1
+
+/* If you want to run multiple scripts on the same runtime, or
+ * use the `w_get_ram()` and `w_set_ram()` functions to persist
+ * the variables in the interpreter's RAM, then it is necessary to
+ * convert constant strings (WV_CSTR) to dynamic strings (WV_DSTR)
+ * so that they're not lost when you change the bytecode.
+ */
+#ifndef W_PRESERVE_RAM
+#  define W_PRESERVE_RAM 1
+#endif
 
 /* I'd prefer to keep things nicely reentrant, but some target systems
 have limited stack space available, leading to hard to debug overflows.
@@ -131,6 +152,8 @@ Also the number of clauses (comma separated literals) per CASE. */
 
 /* Operators recognised by the lexer */
 #define OPERATORS "+-*/&()[]=<>,;:@{}"
+
+#define SENTINEL 0xFFFF
 
 /* These compilers don't have snprintf and vsnprintf */
 #ifndef HAS_SNPRINTF
@@ -380,7 +403,8 @@ static w_ptr const_alloc(Parser *parser, w_uint size) {
     return ptr;
 }
 
-#define EMIT_ERROR 0xFFFF
+
+#define EMIT_ERROR SENTINEL
 
 static w_ptr emit(Parser *parser, w_uint opcode) {
     w_ptr addr = parser->ncode;
@@ -544,7 +568,7 @@ static w_ptr take_variable(Parser *parser, const char *name, w_uint *pushop, w_u
     var = REAL_ADDR(parser->meta, a);
     if(pushop) *pushop = I_PUSHG;
     if(popop) *popop = I_POPG;
-    /* @@@ */
+
     return var->name;
 }
 
@@ -691,7 +715,7 @@ static int get_token(Parser *parser) {
 #define peek(P, s) ((P)->token == (s))
 
 static int next_sym(Parser *parser) {
-	int l = parser->clexeme;
+    int l = parser->clexeme;
     parser->last_token = parser->token;
     parser->prev_line = parser->line;
     parser->last_fun = parser->fun_index;
@@ -701,7 +725,7 @@ static int next_sym(Parser *parser) {
     parser->len = parser->llen[l];
     parser->clexeme = (parser->clexeme + 1) & 0x1;
     l = parser->clexeme;
-	parser->llen[l] = parser->lpos;
+    parser->llen[l] = parser->lpos;
     parser->lexeme = parser->lexemes[parser->clexeme];
 
     return parser->token;
@@ -807,7 +831,7 @@ static int parse_program(Parser *parser) {
             proc_ptr = get_proc(parser, name);
             if(proc_ptr) {
                 proc = REAL_ADDR(parser->meta, proc_ptr);
-                if(proc->dest == 0xFFFF) {
+                if(proc->dest == SENTINEL) {
                     /* Procedure was called before being defined */
                     proc->dest = parser->ncode;
                     prev = 1;
@@ -1004,7 +1028,7 @@ noargs_1:
             proc_ptr = get_proc(parser, name);
             if(proc_ptr) {
                 proc = REAL_ADDR(parser->meta, proc_ptr);
-                if(proc->dest != 0xFFFF) {
+                if(proc->dest != SENTINEL) {
                     proc = REAL_ADDR(parser->meta, proc_ptr);
                     if(proc->nargs != nargs) {
                         char *pname = REAL_ADDR(parser->meta, proc->name + sizeof(struct W_string_head));
@@ -1014,7 +1038,7 @@ noargs_1:
             } else {
                 /* Make a note of how many args we called the proc with
                 to check when the PROC is actually defined */
-                proc_ptr = set_proc(parser, name, 0xFFFF);
+                proc_ptr = set_proc(parser, name, SENTINEL);
                 proc = REAL_ADDR(parser->meta, proc_ptr);
                 proc->nargs = nargs;
             }
@@ -1350,6 +1374,7 @@ static int parse_expr(Parser *parser) {
 static int parse_or(Parser *parser) {
     if(!parse_and(parser)) return 0;
     while(accept(parser, TT_OR)) {
+        accept(parser, TT_NEWLINE);
         if(!parse_and(parser)) return 0;
         EMIT(parser, I_OR);
     }
@@ -1362,6 +1387,7 @@ static int parse_or(Parser *parser) {
 static int parse_and(Parser *parser) {
     if(!parse_not(parser)) return 0;
     while(accept(parser, TT_AND)) {
+        accept(parser, TT_NEWLINE);
         if(!parse_not(parser)) return 0;
         EMIT(parser, I_AND);
     }
@@ -1389,6 +1415,7 @@ static int parse_cond(Parser *parser) {
     while(accept(parser, '=') || accept(parser, '<') || accept(parser, '>') ||
         accept(parser, TT_NEQ) || accept(parser, TT_LE) || accept(parser, TT_GE)) {
         int op = parser->last_token;
+        accept(parser, TT_NEWLINE);
         if(!parse_cat(parser)) return 0;
         if(op == '=')
             EMIT(parser, I_CMPEQ);
@@ -1415,6 +1442,7 @@ static int parse_cond(Parser *parser) {
 static int parse_cat(Parser *parser) {
     if(!parse_term(parser)) return 0;
     while(accept(parser, '&')) {
+        accept(parser, TT_NEWLINE);
         if(!parse_term(parser)) return 0;
         EMIT(parser, I_CAT);
     }
@@ -1428,6 +1456,7 @@ static int parse_term(Parser *parser) {
     if(!parse_factor(parser)) return 0;
     while(accept(parser, '+') || accept(parser, '-')) {
         int op = parser->last_token;
+        accept(parser, TT_NEWLINE);
         if(!parse_factor(parser)) return 0;
         if(op == '+') EMIT(parser, I_ADD);
         if(op == '-') EMIT(parser, I_SUB);
@@ -1499,6 +1528,7 @@ static int parse_value(Parser *parser) {
             if(!accept(parser, '(')) return 0;
             if(!accept(parser, ')')) {
                 while(1) {
+                    accept(parser, TT_NEWLINE);
                     if(!parse_expr(parser)) return 0;
                     nargs++;
                     if(nargs > 32) return w_error("%u: too many arguments", parser->line);
@@ -1510,7 +1540,7 @@ static int parse_value(Parser *parser) {
             proc_ptr = get_proc(parser, name);
             if(proc_ptr) {
                 proc = REAL_ADDR(parser->meta, proc_ptr);
-                if(proc->dest != 0xFFFF) {
+                if(proc->dest != SENTINEL) {
                     proc = REAL_ADDR(parser->meta, proc_ptr);
                     if(proc->nargs != nargs) {
                         char *pname = REAL_ADDR(parser->meta, proc->name + sizeof(struct W_string_head));
@@ -1520,7 +1550,7 @@ static int parse_value(Parser *parser) {
             } else {
                 /* Make a note of how many args we called the proc with
                 to check when the PROC is actually defined */
-                proc_ptr = set_proc(parser, name, 0xFFFF);
+                proc_ptr = set_proc(parser, name, SENTINEL);
                 proc = REAL_ADDR(parser->meta, proc_ptr);
                 proc->nargs = nargs;
             }
@@ -1688,7 +1718,7 @@ static int resolve_procs(W_bytecode *bc) {
             a = metahdr->procs;
             while(a) {
                 W_proc *proc = REAL_ADDR(meta, a);
-                if(proc->dest != 0xFFFF) {
+                if(proc->dest != SENTINEL) {
                     char *lname = REAL_ADDR(meta, proc->name + sizeof(struct W_string_head));
                     if(!strcmp(name, lname)) {
                         WORD_DEREF(code, addr + sizeof(addr)) = proc->dest;
@@ -1717,7 +1747,7 @@ static void init_parser(Parser *parser, struct input_reader *reader) {
     parser->clexeme = 0;
     parser->lexeme = parser->lexemes[parser->clexeme];
 
-	parser->token = 0;
+    parser->token = 0;
 
     parser->ncode = 0;
     memset(parser->code, 0, W_MAX_CODE);
@@ -1736,7 +1766,7 @@ static void init_parser(Parser *parser, struct input_reader *reader) {
     parser->lines = 0;
     parser->nvars = 0; /* The var at index 0 is for the return value of functions */
 
-	parser->fun_index = 0;
+    parser->fun_index = 0;
 }
 
 static int compile_pass(W_bytecode *bc, struct input_reader *reader) {
@@ -1813,7 +1843,9 @@ struct string_input {
 
 static int string_input_get_char(void *data) {
     struct string_input *si = data;
-    return si->program[si->pos++];
+    int ch = si->program[si->pos];
+    if(ch) si->pos++;
+    return ch;
 }
 
 int w_compile_string(W_bytecode *bc, const char *str) {
@@ -2196,7 +2228,7 @@ static void fix_endianess(W_bytecode *bc) {
         while(a) {
             W_variable_meta *var = REAL_ADDR(meta, a);
             var->name = fix_uint(var->name);
-			var->next = fix_uint(var->next);
+            var->next = fix_uint(var->next);
             a = var->next;
         }
     }
@@ -2387,7 +2419,7 @@ static void mark_value(W_runtime *rt, W_value *val) {
         HeapObj *obj = REAL_ADDR(rt->ram, val->v.sp);
         if(obj->mark) return;
         assert(obj->type == HO_STRING);
-        obj->mark = 0xFFFF;
+        obj->mark = SENTINEL;
 #if DEBUG_GC
         w_printf("Marked %04X (String)\n", val->v.sp);
 #endif
@@ -2395,7 +2427,7 @@ static void mark_value(W_runtime *rt, W_value *val) {
         HeapArray *arr = REAL_ADDR(rt->ram, val->v.ap);
         if(arr->obj.mark) return;
         assert(arr->obj.type == HO_ARRAY);
-        arr->obj.mark = 0xFFFF;
+        arr->obj.mark = SENTINEL;
 #if DEBUG_GC
         w_printf("Marked %04X (Array)\n", val->v.ap);
 #endif
@@ -2408,7 +2440,7 @@ static void mark_value(W_runtime *rt, W_value *val) {
     } else if(val->type == WV_CONS) {
         HeapCons *cons = REAL_ADDR(rt->ram, val->v.ap);
         assert(cons->obj.type == HO_CONS);
-        cons->obj.mark = 0xFFFF;
+        cons->obj.mark = SENTINEL;
 #if DEBUG_GC
         w_printf("Marked %04X (Cons)\n", val->v.ap);
 #endif
@@ -2418,7 +2450,7 @@ static void mark_value(W_runtime *rt, W_value *val) {
         HeapDict *dic = REAL_ADDR(rt->ram, val->v.ap);
         if(dic->obj.mark) return;
         assert(dic->obj.type == HO_DICT);
-        dic->obj.mark = 0xFFFF;
+        dic->obj.mark = SENTINEL;
 #if DEBUG_GC
         w_printf("Marked %04X (Dict)\n", val->v.ap);
 #endif
@@ -2578,11 +2610,11 @@ static w_ptr rt_alloc(W_runtime *rt, HOType type, w_uint size) {
 #endif
 
 #if DEBUG_GC
-		{
-			unsigned int bytes = garbage_collect(rt);
-			w_printf("*** Garbage collected %u bytes\n", bytes);
-			fflush(stdout);
-		}
+        {
+            unsigned int bytes = garbage_collect(rt);
+            w_printf("*** Garbage collected %u bytes\n", bytes);
+            fflush(stdout);
+        }
 #else
         garbage_collect(rt);
 #endif
@@ -2596,7 +2628,7 @@ static w_ptr rt_alloc(W_runtime *rt, HOType type, w_uint size) {
     obj->size = tsize;
     obj->mark = 0;
 #if DEBUG_GC
-	w_printf("%04X: %02X (%u) @%d\n", addr, obj->type, tsize, line);
+    w_printf("%04X: %02X (%u) @%d\n", addr, obj->type, tsize, line);
 #endif
     return addr;
 }
@@ -2622,14 +2654,14 @@ static w_ptr dim(W_runtime *rt, w_uint capacity) {
 }
 
 W_value *w_dim(W_runtime *rt, unsigned int len) {
-	w_ptr ptr;
-	W_value *arr = w_push(rt);
-	if(!arr) return NULL;
-	ptr = dim(rt, len);
-	if(!ptr) return NULL;
-	arr->type = WV_ARR;
-	arr->v.ap = ptr;
-	return arr;
+    w_ptr ptr;
+    W_value *arr = w_push(rt);
+    if(!arr) return NULL;
+    ptr = dim(rt, len);
+    if(!ptr) return NULL;
+    arr->type = WV_ARR;
+    arr->v.ap = ptr;
+    return arr;
 }
 
 int w_array_len(W_runtime *rt, W_value *arrayv) {
@@ -2650,18 +2682,18 @@ W_value *w_array_get(W_runtime *rt, W_value *arrayv, int elem) {
 
 int w_array_set(W_runtime *rt, int elem) {
     HeapArray *array;
-	W_value *arrayv, *val;
-	assert(rt->sp > 1);
-	val = &rt->stack[rt->sp-1];
-	arrayv = &rt->stack[rt->sp-2];
+    W_value *arrayv, *val;
+    assert(rt->sp > 1);
+    val = &rt->stack[rt->sp-1];
+    arrayv = &rt->stack[rt->sp-2];
     if(arrayv->type != WV_ARR)
-		return 0;
+        return 0;
     array = REAL_ADDR(rt->ram, arrayv->v.ap);
     if(elem < 0 || elem > array->dim)
         return 0;
     array->elements[elem] = *val;
-	rt->sp--;
-	return 1;
+    rt->sp--;
+    return 1;
 }
 
 static w_ptr dict(W_runtime *rt, w_uint icapacity) {
@@ -2703,14 +2735,14 @@ static w_ptr dict(W_runtime *rt, w_uint icapacity) {
 }
 
 W_value *w_dict(W_runtime *rt, unsigned int icapacity) {
-	w_ptr ptr;
-	W_value *arr = w_push(rt);
-	if(!arr) return NULL;
-	ptr = dict(rt, icapacity);
-	if(!ptr) return NULL;
-	arr->type = WV_DICT;
-	arr->v.ap = ptr;
-	return arr;
+    w_ptr ptr;
+    W_value *arr = w_push(rt);
+    if(!arr) return NULL;
+    ptr = dict(rt, icapacity);
+    if(!ptr) return NULL;
+    arr->type = WV_DICT;
+    arr->v.ap = ptr;
+    return arr;
 }
 
 /*
@@ -2827,6 +2859,19 @@ static HeapCons *dict_put_val(W_runtime *rt, W_value *dictv, W_value *keyv, W_va
 
     key = w_as_string_cvrt(rt, keyv);
     consv = find_hash_element(rt, dict, key);
+
+#if W_PRESERVE_RAM
+    if(val->type == WV_CSTR) {
+        const char *cstr = REAL_ADDR(rt->meta, val->v.sp);
+        size_t len = strlen(cstr);
+        w_ptr ptr = rt_alloc(rt, HO_STRING, len + 1);
+        if(!ptr) return NULL;
+        val->v.sp = ptr;
+        val->type = WV_DSTR;
+        strcpy(CHAR_PTR(val->v.sp), cstr);
+    }
+#endif
+
     if(consv) {
         /* replacing an existing value in the dict */
         cons = REAL_ADDR(rt->ram, consv->v.ap);
@@ -2839,7 +2884,6 @@ static HeapCons *dict_put_val(W_runtime *rt, W_value *dictv, W_value *keyv, W_va
         w_ptr cons_ptr;
 
         if(keyv->type != WV_DSTR) {
-            /* @@@ */
             size_t len = strlen(key);
             w_ptr ptr = rt_alloc(rt, HO_STRING, len + 1);
             if(!ptr) return NULL;
@@ -2851,7 +2895,7 @@ static HeapCons *dict_put_val(W_runtime *rt, W_value *dictv, W_value *keyv, W_va
         if(rt->sp == MAX_STACK) {
             w_error("stack overflow @%d", __LINE__);
             return NULL;
-		}
+        }
         cons_ptr = rt_alloc(rt, HO_CONS, sizeof(HeapCons));
         consv = &rt->stack[rt->sp++];
         consv->type = WV_CONS;
@@ -2928,12 +2972,12 @@ static W_value *dict_next(W_runtime *rt, HeapDict *dict, const char *key) {
 }
 
 W_value *w_dict_get(W_runtime *rt, const char *key) {
-	W_value *consv;
+    W_value *consv;
     HeapDict *dict;
 
-	W_value *stack = rt->stack;
-	if(stack[rt->sp-1].type != WV_DICT)
-		return NULL;
+    W_value *stack = rt->stack;
+    if(stack[rt->sp-1].type != WV_DICT)
+        return NULL;
 
     dict = REAL_ADDR(rt->ram, stack[rt->sp-1].v.ap);
     assert(dict->buckets.type == WV_ARR); /* should've handled this already */
@@ -2942,26 +2986,26 @@ W_value *w_dict_get(W_runtime *rt, const char *key) {
     if(consv) {
         HeapCons *cons = REAL_ADDR(rt->ram, consv->v.ap);
         stack[rt->sp] = cons->cdr;
-		return &stack[rt->sp++];
+        return &stack[rt->sp++];
     } else {
-		return w_push_string(rt, "");
-	}
+        return w_push_string(rt, "");
+    }
 }
 
 int w_dict_set(W_runtime *rt, const char *key) {
-	W_value *stack = rt->stack;
-	if(stack[rt->sp-2].type != WV_DICT)
-		return 0;
-	if(!w_push_string(rt, key))
-		return 0;
-	if(!dict_put(rt, &stack[rt->sp-3], &stack[rt->sp-1], &stack[rt->sp-2]))
-		return 0;
-	rt->sp -= 2;
-	return 1;
+    W_value *stack = rt->stack;
+    if(stack[rt->sp-2].type != WV_DICT)
+        return 0;
+    if(!w_push_string(rt, key))
+        return 0;
+    if(!dict_put(rt, &stack[rt->sp-3], &stack[rt->sp-1], &stack[rt->sp-2]))
+        return 0;
+    rt->sp -= 2;
+    return 1;
 }
 
 static w_uint find_line_meta(const char *meta, w_ptr pc) {
-    w_ptr a, last = 0xFFFF;
+    w_ptr a, last = SENTINEL;
     W_meta_header *metahdr = (W_meta_header *)meta;
     if(!metahdr->lines)
         return 0;
@@ -3018,10 +3062,22 @@ int w_init_runtime(W_runtime *rt, W_bytecode *bc) {
     rt->bump = rt->heap;
 
     ptr = dict(rt, 8);
-	rt->globals->type = WV_DICT;
-	rt->globals->v.ap = ptr;
+    rt->globals->type = WV_DICT;
+    rt->globals->v.ap = ptr;
 
     return 1;
+}
+
+const unsigned char *w_get_ram(W_runtime *rt, w_ptr *size) {
+    assert(rt);
+    if(size) *size = rt->bump;
+    return rt->ram;
+}
+
+void w_set_ram(W_runtime *rt, const unsigned char *ram, w_ptr size) {
+    assert(rt && size <= W_MAX_RAM);
+    memcpy(rt->ram, ram, size);
+    rt->bump = size;
 }
 
 int w_value_cmp(W_runtime *rt, W_value *p, W_value *q) {
@@ -3107,58 +3163,56 @@ static int run(W_runtime *rt, w_ptr pc) {
             } break;
 
             case I_PUSHG :
-				/* @@@ */
                 if(rt->sp == MAX_STACK)
                     return w_error("%u: stack overflow @%d", find_line(rt, pc), __LINE__);
                 if(!operand) {
-					var = &rt->variables[0];
-					stack[rt->sp].type = var->type;
-					stack[rt->sp].v = var->v;
-				} else {
-					const char *key = REAL_ADDR(rt->meta, operand + sizeof(struct W_string_head));
-					W_value *dictv = rt->globals, *consv;
+                    var = &rt->variables[0];
+                    stack[rt->sp].type = var->type;
+                    stack[rt->sp].v = var->v;
+                } else {
+                    const char *key = REAL_ADDR(rt->meta, operand + sizeof(struct W_string_head));
+                    W_value *dictv = rt->globals, *consv;
 
-					HeapDict *dict = REAL_ADDR(rt->ram, dictv->v.ap);
+                    HeapDict *dict = REAL_ADDR(rt->ram, dictv->v.ap);
 
-					consv = find_hash_element(rt, dict, key);
-					if(consv) {
-						HeapCons *cons = REAL_ADDR(rt->ram, consv->v.ap);
-						var = &cons->cdr;
-						stack[rt->sp].type = var->type;
-						stack[rt->sp].v = var->v;
-					} else {
-						char *out;
-						var = &stack[rt->sp];
-						var->type = WV_DSTR;
-						var->v.sp = rt_alloc(rt, HO_STRING, 1);
-						if(!var->v.sp)
-							return 0;
-						out = REAL_ADDR(rt->ram, var->v.sp + sizeof(struct HeapObj));
-						out[0] = '\0';
-					}
-				}
+                    consv = find_hash_element(rt, dict, key);
+                    if(consv) {
+                        HeapCons *cons = REAL_ADDR(rt->ram, consv->v.ap);
+                        var = &cons->cdr;
+                        stack[rt->sp].type = var->type;
+                        stack[rt->sp].v = var->v;
+                    } else {
+                        char *out;
+                        var = &stack[rt->sp];
+                        var->type = WV_DSTR;
+                        var->v.sp = rt_alloc(rt, HO_STRING, 1);
+                        if(!var->v.sp)
+                            return 0;
+                        out = REAL_ADDR(rt->ram, var->v.sp + sizeof(struct HeapObj));
+                        out[0] = '\0';
+                    }
+                }
                 rt->sp++;
                 break;
 
             case I_POPG :
-                /* @@@ */
                 assert(rt->sp > 0);
 
                 if(!operand) {
-					rt->sp--;
-					var = &rt->variables[0];
-					var->type = stack[rt->sp].type;
-					var->v = stack[rt->sp].v;
-				} else {
-					if(rt->sp == MAX_STACK)
-						return w_error("%u: stack overflow @%d", find_line(rt, pc), __LINE__);
-					stack[rt->sp].type = WV_CSTR;
-					stack[rt->sp].v.sp = operand + sizeof(struct W_string_head);
-					rt->sp++;
-					if(!dict_put(rt, rt->globals, &stack[rt->sp-1], &stack[rt->sp-2]))
-						return 0;
-					rt->sp -= 2;
-				}
+                    rt->sp--;
+                    var = &rt->variables[0];
+                    var->type = stack[rt->sp].type;
+                    var->v = stack[rt->sp].v;
+                } else {
+                    if(rt->sp == MAX_STACK)
+                        return w_error("%u: stack overflow @%d", find_line(rt, pc), __LINE__);
+                    stack[rt->sp].type = WV_CSTR;
+                    stack[rt->sp].v.sp = operand + sizeof(struct W_string_head);
+                    rt->sp++;
+                    if(!dict_put(rt, rt->globals, &stack[rt->sp-1], &stack[rt->sp-2]))
+                        return 0;
+                    rt->sp -= 2;
+                }
 
                 break;
 
@@ -3371,8 +3425,8 @@ static int run(W_runtime *rt, w_ptr pc) {
                 if(rt->sp == MAX_STACK)
                     return w_error("%u: stack overflow @%d", find_line(rt, pc), __LINE__);
                 ptr = dim(rt, operand);
-				if(!ptr)
-					return w_error("%u: insufficient memory @%d", find_line(rt, pc), __LINE__);
+                if(!ptr)
+                    return w_error("%u: insufficient memory @%d", find_line(rt, pc), __LINE__);
                 var = &stack[rt->sp++];
                 var->type = WV_ARR;
                 var->v.ap = ptr;
@@ -3382,8 +3436,8 @@ static int run(W_runtime *rt, w_ptr pc) {
                 if(rt->sp == MAX_STACK)
                     return w_error("%u: stack overflow @%d", find_line(rt, pc), __LINE__);
                 ptr = dict(rt, operand);
-				if(!ptr)
-					return w_error("%u: insufficient memory @%d", find_line(rt, pc), __LINE__);
+                if(!ptr)
+                    return w_error("%u: insufficient memory @%d", find_line(rt, pc), __LINE__);
                 var = &stack[rt->sp++];
                 var->type = WV_DICT;
                 var->v.ap = ptr;
@@ -3399,6 +3453,17 @@ static int run(W_runtime *rt, w_ptr pc) {
                         return w_error("%u: array index out of bounds", find_line(rt, pc));
                     var = &array->elements[index - 1];
                     val = &stack[rt->sp-1];
+#if W_PRESERVE_RAM
+                    if(val->type == WV_CSTR) {
+                        const char *cstr = REAL_ADDR(rt->meta, val->v.sp);
+                        size_t len = strlen(cstr);
+                        w_ptr ptr = rt_alloc(rt, HO_STRING, len + 1);
+                        if(!ptr) return 0;
+                        val->v.sp = ptr;
+                        val->type = WV_DSTR;
+                        strcpy(CHAR_PTR(val->v.sp), cstr);
+                    }
+#endif
                     var->type = val->type;
                     var->v = val->v;
                     rt->sp -= 3;
@@ -3550,7 +3615,8 @@ int w_start_call(W_runtime *rt, const char *sub, W_caller *caller) {
     but I'm going to assume that the error's been handled properly */
     rt->state = W_STATE_OK;
 
-    caller->dest = 0xFFFF;
+    caller->is_bif = 0;
+    caller->dest = SENTINEL;
     a = metahdr->procs;
     while(a) {
         W_proc *proc = REAL_ADDR(rt->meta, a);
@@ -3562,8 +3628,18 @@ int w_start_call(W_runtime *rt, const char *sub, W_caller *caller) {
         a = proc->next;
     }
 
-    if(caller->dest == 0xFFFF)
+    if(caller->dest == SENTINEL) {
+        int i;
+        for(i = 0; i < num_functions; i++) {
+            if(!my_stricmp(sub, functions[i].name)) {
+                caller->is_bif = 1;
+                caller->dest = i;
+                break;
+            }
+        }
+        if(caller->dest == SENTINEL)
         return -1; /* not found */
+    }
 
     caller->savbp = rt->bp;
     caller->savfp = rt->fp;
@@ -3601,6 +3677,23 @@ int w_do_call(W_runtime *rt, W_caller *caller) {
     rt->bp = rt->sp - nargs;
     rt->sp++;
 
+    if(caller->is_bif) {
+        /* I_CALLX */
+        w_uint argc;
+        W_value *argv;
+        W_function function;
+
+        argc = rt->sp - rt->bp - 1;
+        argv = &rt->stack[rt->bp];
+
+        assert(caller->dest < num_functions);
+        function = functions[caller->dest].fun;
+
+        w_return_number(rt, 0);
+
+        rv = function(rt, argc, argv);
+
+    } else {
     /* I_CALL
     At the end of the program there is an I_END instruction,
     so push that as the return address */
@@ -3609,6 +3702,8 @@ int w_do_call(W_runtime *rt, W_caller *caller) {
     rt->sp++;
 
     rv = run(rt, caller->dest);
+    }
+
     rt->state = save_state;
 
 cleanup:
@@ -3632,28 +3727,28 @@ W_value *w_push(W_runtime *rt) {
 
 W_value *w_push_string(W_runtime *rt, const char *str) {
     unsigned int len = strlen(str);
-	W_value *var = w_push(rt);
-	if(!var)
-		return NULL;
-	var->v.sp = rt_alloc(rt, HO_STRING, len + 1);
-	if(!var->v.sp)
-		return NULL;
-	memcpy(CHAR_PTR(var->v.sp), str, len + 1);
-	var->type = WV_DSTR;
-	return var;
+    W_value *var = w_push(rt);
+    if(!var)
+        return NULL;
+    var->v.sp = rt_alloc(rt, HO_STRING, len + 1);
+    if(!var->v.sp)
+        return NULL;
+    memcpy(CHAR_PTR(var->v.sp), str, len + 1);
+    var->type = WV_DSTR;
+    return var;
 }
 
 W_value *w_push_number(W_runtime *rt, w_int num) {
-	W_value *var = w_push(rt);
-	if(!var)
-		return NULL;
-	assert(var->type == WV_NUM);
-	var->v.n = num;
-	return var;
+    W_value *var = w_push(rt);
+    if(!var)
+        return NULL;
+    assert(var->type == WV_NUM);
+    var->v.n = num;
+    return var;
 }
 
 W_value *w_pop(W_runtime *rt) {
-	W_value *var;
+    W_value *var;
     if(rt->sp == 0)
         return NULL;
 
@@ -3692,7 +3787,6 @@ int w_call(W_runtime *rt, const char *sub, const char *argspec, ...) {
             size_t len = strlen(s);
             var->v.sp = rt_alloc(rt, HO_STRING, len + 1);
             if(!var->v.sp) {
-                w_error("w_call: out of runtime memory");
                 ready = 0;
                 break;
             }
@@ -3794,56 +3888,55 @@ void show_value(W_runtime *rt, W_value *val) {
 int w_show_variables(W_runtime *rt) {
     int i;
     W_value *val = rt->globals;
-	HeapDict *dic = REAL_ADDR(rt->ram, val->v.ap);
-	HeapArray *array = REAL_ADDR(rt->ram, dic->buckets.v.ap);
-	for(i = 0; i < array->dim; i++) {
-		val = &array->elements[i];
-		if(val->type == WV_CONS) {
-			HeapCons *cons = REAL_ADDR(rt->ram, val->v.ap);
-			show_value(rt, &cons->car);
-			w_print_fun(" = ");
-			show_value(rt, &cons->cdr);
-			w_print_fun("\n");
-		}
-	}
-	w_print_fun("\n");
+    HeapDict *dic = REAL_ADDR(rt->ram, val->v.ap);
+    HeapArray *array = REAL_ADDR(rt->ram, dic->buckets.v.ap);
+    for(i = 0; i < array->dim; i++) {
+        val = &array->elements[i];
+        if(val->type == WV_CONS) {
+            HeapCons *cons = REAL_ADDR(rt->ram, val->v.ap);
+            show_value(rt, &cons->car);
+            w_print_fun(" = ");
+            show_value(rt, &cons->cdr);
+            w_print_fun("\n");
+        }
+    }
+    w_print_fun("\n");
     return 1;
 }
 
 int w_set_variable(W_runtime *rt, const char *name) {
-	/* @@@ */
-	char *buf;
-	unsigned int len = strlen(name);
-	rt->stack[rt->sp].type = WV_DSTR;
-	rt->stack[rt->sp].v.sp = rt_alloc(rt, HO_STRING, len + 1);
-	if(!rt->stack[rt->sp].v.sp)
-		return 0;
-	buf = CHAR_PTR(rt->stack[rt->sp].v.sp);
-	while(*name)
-		*buf++ = toupper(*name++);
-	*buf = '\0';
-	rt->sp++;
+    char *buf;
+    unsigned int len = strlen(name);
+    rt->stack[rt->sp].type = WV_DSTR;
+    rt->stack[rt->sp].v.sp = rt_alloc(rt, HO_STRING, len + 1);
+    if(!rt->stack[rt->sp].v.sp)
+        return 0;
+    buf = CHAR_PTR(rt->stack[rt->sp].v.sp);
+    while(*name)
+        *buf++ = toupper(*name++);
+    *buf = '\0';
+    rt->sp++;
 
-	if(!dict_put(rt, rt->globals, &rt->stack[rt->sp-1], &rt->stack[rt->sp-2]))
-		return 0;
-	rt->sp -= 2;
-	return 1;
+    if(!dict_put(rt, rt->globals, &rt->stack[rt->sp-1], &rt->stack[rt->sp-2]))
+        return 0;
+    rt->sp -= 2;
+    return 1;
 }
 
 int w_set_variable_stringl(W_runtime *rt, const char *name, const char *str, unsigned int len) {
-	char *buf;
-	if(rt->sp >= MAX_STACK - 1)
-		return 0;
+    char *buf;
+    if(rt->sp >= MAX_STACK - 1)
+        return 0;
 
-	rt->stack[rt->sp].type = WV_DSTR;
-	rt->stack[rt->sp].v.sp = rt_alloc(rt, HO_STRING, len + 1);
-	if(!rt->stack[rt->sp].v.sp)
-		return 0;
-	buf = CHAR_PTR(rt->stack[rt->sp].v.sp);
-	memcpy(buf, str, len + 1);
-	rt->sp++;
+    rt->stack[rt->sp].type = WV_DSTR;
+    rt->stack[rt->sp].v.sp = rt_alloc(rt, HO_STRING, len + 1);
+    if(!rt->stack[rt->sp].v.sp)
+        return 0;
+    buf = CHAR_PTR(rt->stack[rt->sp].v.sp);
+    memcpy(buf, str, len + 1);
+    rt->sp++;
 
-	return w_set_variable(rt, name);
+    return w_set_variable(rt, name);
 }
 
 int w_set_variable_string(W_runtime *rt, const char *name, const char *str) {
@@ -3852,66 +3945,65 @@ int w_set_variable_string(W_runtime *rt, const char *name, const char *str) {
 
 int w_set_variable_number(W_runtime *rt, const char *name, w_int num) {
     if(rt->sp >= MAX_STACK - 1)
-		return 0;
-	rt->stack[rt->sp].type = WV_NUM;
-	rt->stack[rt->sp].v.n = num;
-	rt->sp++;
+        return 0;
+    rt->stack[rt->sp].type = WV_NUM;
+    rt->stack[rt->sp].v.n = num;
+    rt->sp++;
     return w_set_variable(rt, name);
 }
 
 W_value *w_get_variable(W_runtime *rt, const char *name) {
-	/* @@@ */
-	/* TODO: Maybe impose a stricter limit on identifier lengths */
+    /* TODO: Maybe impose a stricter limit on identifier lengths */
     char NAME[W_STR_SIZE+1];
 
-	unsigned int i;
-	HeapCons *cons;
-	W_value *dictv = rt->globals, *consv, *var;
-	HeapDict *dict = REAL_ADDR(rt->ram, dictv->v.ap);
+    unsigned int i;
+    HeapCons *cons;
+    W_value *dictv = rt->globals, *consv, *var;
+    HeapDict *dict = REAL_ADDR(rt->ram, dictv->v.ap);
 
-	for(i = 0; name[i]; i++) {
-		if(i > W_STR_SIZE) {
-			w_error("name too long: `%s`", name);
-			return NULL;
-		}
-		NAME[i] = toupper(name[i]);
-	}
-	NAME[i] = '\0';
+    for(i = 0; name[i]; i++) {
+        if(i > W_STR_SIZE) {
+            w_error("name too long: `%s`", name);
+            return NULL;
+        }
+        NAME[i] = toupper(name[i]);
+    }
+    NAME[i] = '\0';
 
-	consv = find_hash_element(rt, dict, NAME);
-	if(consv) {
-		cons = REAL_ADDR(rt->ram, consv->v.ap);
-		var = &cons->cdr;
-		rt->stack[rt->sp].type = var->type;
-		rt->stack[rt->sp].v = var->v;
-	} else {
-		char *out;
-		var = &rt->stack[rt->sp];
-		var->type = WV_DSTR;
-		var->v.sp = rt_alloc(rt, HO_STRING, 1);
-		if(!var->v.sp)
-			return 0;
-		out = REAL_ADDR(rt->ram, var->v.sp + sizeof(struct HeapObj));
-		out[0] = '\0';
-	}
-	return &rt->stack[rt->sp++];
+    consv = find_hash_element(rt, dict, NAME);
+    if(consv) {
+        cons = REAL_ADDR(rt->ram, consv->v.ap);
+        var = &cons->cdr;
+        rt->stack[rt->sp].type = var->type;
+        rt->stack[rt->sp].v = var->v;
+    } else {
+        char *out;
+        var = &rt->stack[rt->sp];
+        var->type = WV_DSTR;
+        var->v.sp = rt_alloc(rt, HO_STRING, 1);
+        if(!var->v.sp)
+            return 0;
+        out = REAL_ADDR(rt->ram, var->v.sp + sizeof(struct HeapObj));
+        out[0] = '\0';
+    }
+    return &rt->stack[rt->sp++];
 }
 
 const char *w_get_variable_string(W_runtime *rt, const char *name) {
     const char *val;
-	W_value *var = w_get_variable(rt, name);
+    W_value *var = w_get_variable(rt, name);
     assert(var != NULL);
     val = w_as_string_cvrt(rt, var);
-	rt->sp--;
+    rt->sp--;
     return val;
 }
 
 w_int w_get_variable_number(W_runtime *rt, const char *name) {
     w_int num;
-	const W_value *var = w_get_variable(rt, name);
+    const W_value *var = w_get_variable(rt, name);
     assert(var != NULL);
     num = w_as_number(rt, var);
-	rt->sp--;
+    rt->sp--;
     return num;
 }
 
@@ -3931,21 +4023,21 @@ const char *w_as_string(W_runtime *rt, const W_value *val) {
 
 const char *w_as_string_cvrt(W_runtime *rt, W_value *val) {
     switch(val->type) {
-	case WV_NUM: {
-		char *buffer;
-		w_ptr ptr = rt_alloc(rt, HO_STRING, 32);
-		if(!ptr)
-			return NULL;
-		buffer = CHAR_PTR(ptr);
+    case WV_NUM: {
+        char *buffer;
+        w_ptr ptr = rt_alloc(rt, HO_STRING, 32);
+        if(!ptr)
+            return NULL;
+        buffer = CHAR_PTR(ptr);
 #if HAS_SNPRINTF
-		snprintf(buffer, 32, "%d", val->v.n);
+        snprintf(buffer, 32, "%d", val->v.n);
 #else
-		sprintf(buffer, "%d", val->v.n);
-		assert(strlen(buffer) < 32);
+        sprintf(buffer, "%d", val->v.n);
+        assert(strlen(buffer) < 32);
 #endif
-		val->v.sp = ptr;
-		val->type = WV_DSTR;
-		return buffer;
+        val->v.sp = ptr;
+        val->type = WV_DSTR;
+        return buffer;
         }
     case WV_CSTR:
         return REAL_ADDR(rt->meta, val->v.sp);
@@ -3960,14 +4052,14 @@ const char *w_as_string_cvrt(W_runtime *rt, W_value *val) {
 /*
 const char *w_string_value(W_runtime *rt, const W_value *val, char *buffer, unsigned int buf_size) {
     switch(val->type) {
-	case WV_NUM:
+    case WV_NUM:
 #if HAS_SNPRINTF
-		snprintf(buffer, buf_size, "%d", val->v.n);
+        snprintf(buffer, buf_size, "%d", val->v.n);
 #else
-		sprintf(buffer, "%d", val->v.n);
-		assert(strlen(buffer) < buf_size);
+        sprintf(buffer, "%d", val->v.n);
+        assert(strlen(buffer) < buf_size);
 #endif
-		return buffer;
+        return buffer;
     case WV_CSTR:
         return REAL_ADDR(rt->meta, val->v.sp);
     case WV_DSTR:
@@ -4001,8 +4093,12 @@ int w_is_dict(W_value *val) {
     return val->type == WV_DICT;
 }
 
+W_value *w_get_return(W_runtime *rt) {
+    return &rt->variables[0];
+}
+
 int w_return_val(W_runtime *rt, const W_value *val) {
-	assert(val != NULL);
+    assert(val != NULL);
     rt->variables[0] = *val;
     return 1;
 }
@@ -4107,6 +4203,7 @@ static int bif_redim(W_runtime *rt, int argc, W_value *argv) {
     return 1;
 }
 
+#if STD_IO_FUNS
 /**
  * `PRINT(v1,v2,v3,...)`
  * :   Prints the values `v1`, `v2`, `v3`, etc. to the terminal.
@@ -4114,21 +4211,21 @@ static int bif_redim(W_runtime *rt, int argc, W_value *argv) {
 static int bif_print(W_runtime *rt, int argc, W_value *argv) {
     int i;
     for(i = 0; i < argc; i++) {
-		switch(argv[i].type) {
-			case WV_NUM:
-				w_printf("%d", w_as_number(rt, &argv[i]));
-				break;
-			case WV_DSTR:
-			case WV_CSTR:
-				w_print_fun(w_as_string(rt, &argv[i]));
-				break;
-			case WV_ARR:
-				w_print_fun("[ARRAY]");
-				break;
-			case WV_DICT:
-				w_print_fun("[DICT]");
-				break;
-		}
+        switch(argv[i].type) {
+            case WV_NUM:
+                w_printf("%d", w_as_number(rt, &argv[i]));
+                break;
+            case WV_DSTR:
+            case WV_CSTR:
+                w_print_fun(w_as_string(rt, &argv[i]));
+                break;
+            case WV_ARR:
+                w_print_fun("[ARRAY]");
+                break;
+            case WV_DICT:
+                w_print_fun("[DICT]");
+                break;
+        }
         if(i < argc-1) w_print_fun(" ");
     }
     w_print_fun("\n");
@@ -4160,6 +4257,7 @@ static int bif_input(W_runtime *rt, int argc, W_value *argv) {
 
     return w_return_stringl(rt, buffer1, len);
 }
+#endif
 
 /**
  * `IIF(cond, tval, fval)`
@@ -4672,21 +4770,21 @@ static int bif_sort(W_runtime *rt, int argc, W_value *argv) {
     if(argc > 0 && w_is_array(&argv[0])) {
         HeapArray *array = REAL_ADDR(rt->ram, argv[0].v.ap);
         /* Based on Raymond Gardner's public domain isort function:
-		https://github.com/vonj/snippets.org/blob/master/rg_isort.c */
+        https://github.com/vonj/snippets.org/blob/master/rg_isort.c */
         W_value *elements = array->elements,
-			*end = elements + array->dim, *i, *j, t;
-		for ( j = elements, i = j+1; i < end; j = i, i++ ) {
-			/* Just note that it won't work if you mix
-			 * numbers and strings in your array because the
-			 * values might be converted back and forth between
-			 * the types */
-			for ( ; w_value_cmp(rt, j, (j+1)) > 0; j-- ) {
-				t = *j;
-				*j = *(j+1);
-				*(j+1) = t;
-				if (j == elements) break;
-			}
-		}
+            *end = elements + array->dim, *i, *j, t;
+        for ( j = elements, i = j+1; i < end; j = i, i++ ) {
+            /* Just note that it won't work if you mix
+             * numbers and strings in your array because the
+             * values might be converted back and forth between
+             * the types */
+            for ( ; w_value_cmp(rt, j, (j+1)) > 0; j-- ) {
+                t = *j;
+                *j = *(j+1);
+                *(j+1) = t;
+                if (j == elements) break;
+            }
+        }
     } else {
         return w_error("%u: SORT() expects an array argument", w_current_line(rt));
     }
@@ -4793,7 +4891,7 @@ static int bif_vget(W_runtime *rt, int argc, W_value *argv) {
     var = w_get_variable(rt, str);
     assert(var != NULL);
     w_pop(rt);
-	return w_return_val(rt, var);
+    return w_return_val(rt, var);
 }
 
 /**
@@ -4808,8 +4906,10 @@ void w_init_stdlib() {
     w_add_function("ERROR", bif_error);
     w_add_function("DIM", bif_dim);
     w_add_function("REDIM", bif_redim);
+#if STD_IO_FUNS
     w_add_function("PRINT", bif_print);
     w_add_function("INPUT", bif_input);
+#endif
     w_add_function("MIN", bif_min);
     w_add_function("MAX", bif_max);
     w_add_function("ABS", bif_abs);

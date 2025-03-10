@@ -72,8 +72,10 @@ static void usage(const char *name, FILE *f, int more) {
         fprintf(f, " -v         : Verbose output\n");
         fprintf(f, " -I         : dump development Information about the interpreter\n");
         fprintf(f, " -R         : Resumes if the script ends in a yielded state\n");
-        fprintf(f, " -M n       : Yields the interpreter after `n` cycles\n");
+        fprintf(f, " -Y n       : Yields the interpreter after `n` cycles\n");
         fprintf(f, " -S seed    : sets the Seed of srand()\n");
+        fprintf(f, " -M file    : Save the VM's RAM to a file after executing\n");
+        fprintf(f, " -m file    : Restore the VM's RAM from a file before executing\n");
         fprintf(f, " -h         : displays this Help message\n");
     } else {
         fprintf(f, "Type:\n\t%s -h\nfor more information\n", name);
@@ -102,6 +104,7 @@ int main(int argc, char *argv[]) {
 
     int c, execute = 1, info = 0, variables = 0, verbose = 0, resume = 0, cycles = 0;
     char *bfile = NULL, *cfile = NULL;
+    char *save_ram_file = NULL, *load_ram_file = NULL;
 
 #define MAX_CALLS 8
     const char *calls[MAX_CALLS];
@@ -112,7 +115,7 @@ int main(int argc, char *argv[]) {
     int nchkvars = 0;
     unsigned int seed = time(NULL);
     
-    while ((c = getopt(argc, argv, "b:c:DEiuvIC:s:r:hRM:S:")) != -1) {
+    while ((c = getopt(argc, argv, "b:c:DEiuvIC:s:r:hRY:S:M:m:")) != -1) {
         switch (c) {
             case 'b': bfile = optarg; break;
             case 'c': cfile = optarg; break;
@@ -139,9 +142,11 @@ int main(int argc, char *argv[]) {
             case 'u': variables = 1; break;
             case 'v': verbose++; break;
             case 'R': resume = 1; break;
-            case 'M': cycles = atoi(optarg); break;
+            case 'Y': cycles = atoi(optarg); break;
             case 'S': seed = strtoul(optarg, NULL, 0); break;
             case 'I': w_details(); return 0;
+			case 'M': save_ram_file = optarg; break;
+			case 'm': load_ram_file = optarg; break;
             case 'h': usage(argv[0], stdout, 1); return 0;
             case '?':
             default: usage(argv[0], stderr, 0); return 1;
@@ -206,6 +211,25 @@ int main(int argc, char *argv[]) {
         w_error("couldn't create runtime :(");
         return 1;
     }
+	
+	if(load_ram_file) {
+		FILE *f = fopen(load_ram_file, "rb");
+		w_ptr size;
+		unsigned char *readbuf;
+		if(!f) {
+			w_error("unable to open %s for input", load_ram_file);
+			return 1;
+		}
+		fseek(f, 0, SEEK_END);
+		size = ftell(f);
+		rewind(f);
+		readbuf = malloc(size);
+		fread(readbuf, size, 1, f);
+		w_set_ram(&runtime, readbuf, size);
+		free(readbuf);
+		fclose(f);
+		if(verbose) printf("RAM loaded from %s\n", load_ram_file);
+	}
 	
 	++optind;
 	w_dim(&runtime, argc - optind);
@@ -288,7 +312,8 @@ int main(int argc, char *argv[]) {
     for(i = 0; i < ncalls; i++) {
         int res;
         if(verbose) printf("gosub %s:\n", calls[i]);
-        /* Call the  */
+        /* Call the subroutine with two integers and a string parameter 
+           (for demonstration purposes) */
         res = w_call(&runtime, calls[i], "iis", i, 42, "a string");
         if(res < 0) {
             w_error("no subroutine named `%s`", calls[i]);
@@ -296,6 +321,10 @@ int main(int argc, char *argv[]) {
             w_error("%u: error in subroutine `%s`", w_current_line(&runtime), calls[i]);
             return 1;
         }
+		if(verbose) {
+			W_value *ret = w_get_return(&runtime);
+			printf("%s returned: %s\n", calls[i], w_as_string_cvrt(&runtime, ret));
+		}
     }
 
     if(verbose) printf(" ~ fin ~\n");
@@ -314,6 +343,20 @@ int main(int argc, char *argv[]) {
         val = w_get_variable_string(&runtime, var);
         printf("%s = '%s'\n", var, val);
     }
+	
+	if(save_ram_file) {
+		FILE *f = fopen(save_ram_file, "wb");
+		w_ptr size;
+		const unsigned char *ram;
+		if(!f) {
+			w_error("unable to open %s for output", save_ram_file);
+			return 1;
+		}
+		ram = w_get_ram(&runtime, &size);
+		fwrite(ram, size, 1, f); 
+		fclose(f);
+		if(verbose) printf("RAM saved to %s\n", save_ram_file);
+	}
 
 #if defined(__VBCC__) && !defined(NDEBUG)
     printf("stack used: %lu\n",(unsigned long)__stack_usage);
