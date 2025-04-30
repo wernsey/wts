@@ -13,6 +13,7 @@ extern "C" {
  * # Definitions
  *
  * ## Constants
+ *
  * These constants can be set when compiling the module to control some aspects of the
  * interpreter.
  *
@@ -30,18 +31,23 @@ extern "C" {
 #define W_MAX_CODE     4096
 #define W_MAX_CONST    4096
 #define W_MAX_ROM      (W_MAX_CODE + W_MAX_CONST)
-#define W_MAX_RAM      4096
+#define W_MAX_RAM      16384
 #define W_STR_SIZE     256
 
 /**
  * ## Typedefs
  *
+ * `w_op_t`
+ * :    Type for the _opcode_ part for each bytecode instruction.
+ *      It should be at least two bytes to keep the instructions word aligned.
+ *      For instructions with small operands, the high byte can contain the operand.
  * `w_int`
- * :    Signed 16-bit integer
+ * :    Signed integer
  * `w_uint`
- * :    Unsigned 16-bit integer
+ * :    Unsigned integer type
  * `w_ptr`
- * :    _Pointer_ type - an unsigned 16-bit integer index into either the VM's ROM or RAM
+ * :    _Pointer_ type - an unsigned integer index into either the VM's ROM or RAM
+ *
  * `typedef enum {WV_NUM, WV_DSTR, WV_CSTR, WV_ARR, WV_DICT, WV_CONS, WV_PTR} W_type`
  * :    Types of variables/constants stored in the interpreter.
  *
@@ -57,13 +63,20 @@ extern "C" {
  *
  *      `WV_CONS` is used internally to store lists.
  *
- *      `WV_PTR` is a pointer type that is only used internally (It is actually a 16-bit
+ *      `WV_PTR` is a pointer type that is only used internally (It is actually an
  *      index into either the interpreter's RAM or ROM, depending on context).
  */
 
-typedef signed short   w_int;
-typedef unsigned short w_uint;
-typedef unsigned short w_ptr;
+typedef unsigned short  w_op_t;
+#if 0
+typedef signed short    w_int;
+typedef unsigned short  w_uint;
+typedef unsigned short  w_ptr;
+#else
+typedef signed int      w_int;
+typedef unsigned int    w_uint;
+typedef unsigned int    w_ptr;
+#endif
 
 typedef enum {WV_NUM, WV_DSTR, WV_CSTR, WV_ARR, WV_DICT, WV_CONS, WV_PTR} W_type;
 
@@ -512,8 +525,8 @@ int w_is_dict(W_value *val);
 
 W_value *w_dim(W_runtime *rt, unsigned int len);
 int w_array_len(W_runtime *rt, W_value *arrayv);
-W_value *w_array_get(W_runtime *rt, W_value *arrayv, int elem);
-int w_array_set(W_runtime *rt, int elem);
+W_value *w_array_get(W_runtime *rt, W_value *arrayv, w_uint elem);
+int w_array_set(W_runtime *rt, w_uint elem);
 
 W_value *w_dict(W_runtime *rt, unsigned int icapacity);
 

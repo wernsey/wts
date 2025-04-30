@@ -36,7 +36,8 @@ int register_io_funs(void);
  * :   Retrieves the value of the environment variable `var`.
  *
  * `SETENV(var, val)`
- * :   Sets the value of the environment variable `var` to `val`.
+ * :   Sets the value of the environment variable `var` to `val`
+ *     (on platforms that support it).
  *
  */
 /* (they're declared at the bottom of this file) */
@@ -76,6 +77,7 @@ static void usage(const char *name, FILE *f, int more) {
         fprintf(f, " -S seed    : sets the Seed of srand()\n");
         fprintf(f, " -M file    : Save the VM's RAM to a file after executing\n");
         fprintf(f, " -m file    : Restore the VM's RAM from a file before executing\n");
+        fprintf(f, " -t         : Displays some technical information\n");
         fprintf(f, " -h         : displays this Help message\n");
     } else {
         fprintf(f, "Type:\n\t%s -h\nfor more information\n", name);
@@ -114,8 +116,8 @@ int main(int argc, char *argv[]) {
     struct {char *var; enum {SET, GET} op; } chkvars[MAX_CHK_VARS];
     int nchkvars = 0;
     unsigned int seed = time(NULL);
-    
-    while ((c = getopt(argc, argv, "b:c:DEiuvIC:s:r:hRY:S:M:m:")) != -1) {
+
+    while ((c = getopt(argc, argv, "b:c:DEiuvIC:s:r:hRY:S:M:m:t")) != -1) {
         switch (c) {
             case 'b': bfile = optarg; break;
             case 'c': cfile = optarg; break;
@@ -147,6 +149,12 @@ int main(int argc, char *argv[]) {
             case 'I': w_details(); return 0;
 			case 'M': save_ram_file = optarg; break;
 			case 'm': load_ram_file = optarg; break;
+            case 't':
+                printf("sizeof(w_op_t) = %lu\n", sizeof(w_op_t));
+                printf("sizeof(w_int)  = %lu\n", sizeof(w_int));
+                printf("sizeof(w_uint) = %lu\n", sizeof(w_uint));
+                printf("sizeof(w_ptr)  = %lu\n", sizeof(w_ptr));
+                return 0;
             case 'h': usage(argv[0], stdout, 1); return 0;
             case '?':
             default: usage(argv[0], stderr, 0); return 1;
@@ -155,7 +163,7 @@ int main(int argc, char *argv[]) {
 
     if (verbose)
 		printf("seed: %u\n", seed);
-    
+
     srand(seed);
     w_init_stdlib();
     if(!register_io_funs()
@@ -211,7 +219,7 @@ int main(int argc, char *argv[]) {
         w_error("couldn't create runtime :(");
         return 1;
     }
-	
+
 	if(load_ram_file) {
 		FILE *f = fopen(load_ram_file, "rb");
 		w_ptr size;
@@ -224,22 +232,25 @@ int main(int argc, char *argv[]) {
 		size = ftell(f);
 		rewind(f);
 		readbuf = malloc(size);
-		fread(readbuf, size, 1, f);
+		if(fread(readbuf, size, 1, f) != 1) {
+            w_error("unable to load RAM from %s", load_ram_file);
+			return 1;
+        }
 		w_set_ram(&runtime, readbuf, size);
 		free(readbuf);
 		fclose(f);
 		if(verbose) printf("RAM loaded from %s\n", load_ram_file);
 	}
-	
+
 	++optind;
 	w_dim(&runtime, argc - optind);
-	for(i = 0; optind < argc; optind++, i++) {			
+	for(i = 0; optind < argc; optind++, i++) {
 		if(verbose) printf("args[%d] = %s\n", i, argv[optind]);
 		if(!w_push_string(&runtime, argv[optind])
 			|| !w_array_set(&runtime, i)) {
 				w_error("unable to set args[%d] = %s", i, argv[optind]);
 		}
-	} 
+	}
 	w_set_variable(&runtime, "args");
 
 #if 0
@@ -290,7 +301,7 @@ int main(int argc, char *argv[]) {
         }
 
         if(resume) {
-            w_int rcount = 0;
+            int rcount = 0;
             while(w_yielded(&runtime)) {
                 rcount++;
                 if(verbose)
@@ -312,7 +323,7 @@ int main(int argc, char *argv[]) {
     for(i = 0; i < ncalls; i++) {
         int res;
         if(verbose) printf("gosub %s:\n", calls[i]);
-        /* Call the subroutine with two integers and a string parameter 
+        /* Call the subroutine with two integers and a string parameter
            (for demonstration purposes) */
         res = w_call(&runtime, calls[i], "iis", i, 42, "a string");
         if(res < 0) {
@@ -343,7 +354,7 @@ int main(int argc, char *argv[]) {
         val = w_get_variable_string(&runtime, var);
         printf("%s = '%s'\n", var, val);
     }
-	
+
 	if(save_ram_file) {
 		FILE *f = fopen(save_ram_file, "wb");
 		w_ptr size;
@@ -353,7 +364,7 @@ int main(int argc, char *argv[]) {
 			return 1;
 		}
 		ram = w_get_ram(&runtime, &size);
-		fwrite(ram, size, 1, f); 
+		fwrite(ram, size, 1, f);
 		fclose(f);
 		if(verbose) printf("RAM saved to %s\n", save_ram_file);
 	}
@@ -387,7 +398,7 @@ static int bif_getenv(W_runtime *rt, int argc, W_value *argv) {
 }
 
 static int bif_setenv(W_runtime *rt, int argc, W_value *argv) {
-#if SETENV	
+#if SETENV
     const char *env, *val;
     if(argc != 2 || !w_is_string(&argv[0]))
         return w_error("%u: SETENV() expects two arguments", w_current_line(rt));
@@ -398,5 +409,5 @@ static int bif_setenv(W_runtime *rt, int argc, W_value *argv) {
 	/* TODO: Some compilers have a `putenv()` that can be used... */
 	(void)argc, (void)argv;
 	return w_error("%u: SETENV() not supported", w_current_line(rt));
-#endif	
+#endif
 }

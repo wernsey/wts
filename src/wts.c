@@ -7,15 +7,27 @@ WTS - What The Script!?
 /**
  * # TODOs and Ideas
  *
+ *  * 32-bit version
+ *     [x] Get the code working with 32-bit `w_int` and `w_ptr` types
+ *         [ ] Need some compiler flag to choose between 16- and 32-bit builds
+ *         [ ] There needs to be some indicator in the bytecode file to say which one was used
+ *             * I think it's sufficient to just reject bytecode that was compiled with
+ *               a different width
+ *         [ ] The `fix_endianess()` function is broken for the 32-bit build.
+ *             * I don't even think I'll be able to find a 32-bit big endian computer
+ *               to test with, so maybe I should just disable it in the 32-bit case...
+ *     [x] The opcode part of the instruction can stay a 16-bit integer
+ *         [ ] In the 32-bit build, the `WORD_OPERAND` actually becomes a `DWORD_OPERAND`
+ *         [ ] I could allow for a 16-bit operand to make the bytecode more compact
  *  [ ] Need some other API functions to manipulate arrays and dicts.
  *      * I think the best way would be to get the array/dict to the top of the stack,
  *        retrieve it as a `W_value` pointer, and then manipulate it from there.
  *  [ ] The API as a whole needs some TLC
  *     [ ] Lots of stuff still undocumented.
  *     [ ] The documentation in **wts.h** is really disorganised.
- *         For example: `w_dim()` and `w_dict()` are related to `w_push_string()` and `w_push_number()`
+ *         For example: `w_dim()` and `w_dict()` are related to `w_push_string()` and `w_push_number()`,
  *         but the declarations are all over **wts.h**
- *     [ ] I really should use my own d.awk script instead of Markdeep
+ *     [ ] I really should use my own **d.awk** script instead of Markdeep
  *  [x] I'm going back and forth as to whether the global variables should be stored in
  *      a dict rather than on the "stack" as it's currently done.
  *      * I've been thinking that the runtime could be used as a simple in-memory database,
@@ -153,7 +165,7 @@ Also the number of clauses (comma separated literals) per CASE. */
 /* Operators recognised by the lexer */
 #define OPERATORS "+-*/&()[]=<>,;:@{}"
 
-#define SENTINEL 0xFFFF
+#define SENTINEL ((w_uint)~0)
 
 /* These compilers don't have snprintf and vsnprintf */
 #ifndef HAS_SNPRINTF
@@ -406,7 +418,22 @@ static w_ptr const_alloc(Parser *parser, w_uint size) {
 
 #define EMIT_ERROR SENTINEL
 
-static w_ptr emit(Parser *parser, w_uint opcode) {
+static int update_line_number(Parser *parser, w_ptr addr) {
+    if(w_debug_info && parser->prev_line != parser->emit_line) {
+        W_line_number *line;
+        w_ptr line_ptr = const_alloc(parser, sizeof *line);
+        if(!line_ptr) return 0;
+        line = REAL_ADDR(parser->meta, line_ptr);
+        line->line = parser->prev_line;
+        line->dest = addr;
+        line->next = parser->lines;
+        parser->lines = line_ptr;
+        parser->emit_line = parser->prev_line;
+    }
+    return 1;
+}
+
+static w_ptr emit(Parser *parser, w_op_t opcode) {
     w_ptr addr = parser->ncode;
 
     if(parser->ncode + sizeof(opcode) >= W_MAX_CODE) {
@@ -416,17 +443,7 @@ static w_ptr emit(Parser *parser, w_uint opcode) {
     *((w_uint *)(parser->code + parser->ncode)) = opcode;
     parser->ncode += sizeof(opcode);
 
-    if(w_debug_info && parser->prev_line != parser->emit_line) {
-        W_line_number *line;
-        w_ptr line_ptr = const_alloc(parser, sizeof *line);
-        if(!line_ptr) return 0;
-        line = REAL_ADDR(parser->meta, line_ptr);
-        line->line = parser->prev_line;
-        line->dest = addr;
-        line->next = parser->lines;
-        parser->lines = line_ptr;
-        parser->emit_line = parser->prev_line;
-    }
+    if(!update_line_number(parser, addr)) return 0;
 
     return addr;
 }
@@ -434,7 +451,7 @@ static w_ptr emit(Parser *parser, w_uint opcode) {
 #define BYTE_OPERAND 0x40
 #define WORD_OPERAND 0x80
 
-static w_ptr emit_opr(Parser *parser, w_uint opcode, w_int operand) {
+static w_ptr emit_opr(Parser *parser, w_op_t opcode, w_int operand) {
     w_ptr addr = parser->ncode;
     assert(!(addr & 0x1)); /* Must be word aligned */
     assert(opcode < 0x40);
@@ -444,11 +461,11 @@ static w_ptr emit_opr(Parser *parser, w_uint opcode, w_int operand) {
         return EMIT_ERROR;
     }
     if(operand >= 0 && operand <= 0xFF) {
-        *((w_uint *)(parser->code + parser->ncode)) = opcode | BYTE_OPERAND | ((unsigned char)operand << 8);
-        parser->ncode += sizeof(opcode);
+        *((w_op_t *)(parser->code + parser->ncode)) = opcode | BYTE_OPERAND | ((unsigned char)operand << 8);
+        parser->ncode += sizeof(w_op_t);
     } else {
-        *((w_uint *)(parser->code + parser->ncode)) = opcode | WORD_OPERAND;
-        parser->ncode += sizeof(opcode);
+        *((w_op_t *)(parser->code + parser->ncode)) = opcode | WORD_OPERAND;
+        parser->ncode += sizeof(w_op_t);
         if(parser->ncode + sizeof(operand) >= W_MAX_CODE) {
             w_error("%u: insufficient code space", parser->line);
             return EMIT_ERROR;
@@ -457,22 +474,12 @@ static w_ptr emit_opr(Parser *parser, w_uint opcode, w_int operand) {
         parser->ncode += sizeof(operand);
     }
 
-    if(w_debug_info && parser->prev_line != parser->emit_line) {
-        W_line_number *line;
-        w_ptr line_ptr = const_alloc(parser, sizeof *line);
-        if(!line_ptr) return 0;
-        line = REAL_ADDR(parser->meta, line_ptr);
-        line->line = parser->prev_line;
-        line->dest = addr;
-        line->next = parser->lines;
-        parser->lines = line_ptr;
-        parser->emit_line = parser->prev_line;
-    }
+    if(!update_line_number(parser, addr)) return 0;
 
     return addr;
 }
 
-static w_ptr emit_ptr(Parser *parser, w_uint opcode, w_ptr ptr) {
+static w_ptr emit_ptr(Parser *parser, w_op_t opcode, w_ptr ptr) {
     return emit_opr(parser, opcode, (w_int)ptr);
 }
 
@@ -513,9 +520,9 @@ static w_ptr intern_string(Parser *parser, const char *str, unsigned char len) {
 
 /* Emit an opcode, but reserve space for a WORD_OPERAND.
 The address of the operand is stored in `addrvar` */
-#define EMIT_RESERVE(P, opcode, addrvar)    do{ w_ptr addr = P->ncode;  EMIT(P, opcode); *((w_ptr *)(P->code + addr)) |= WORD_OPERAND;  addrvar = P->ncode;  EMIT(P, I_NOP); } while(0)
+#define EMIT_RESERVE(P, opcode, addrvar)    do{ w_ptr addr = P->ncode; EMIT_PTR(P, opcode, 0xFFFF); addrvar = addr + sizeof(w_op_t); } while(0)
 /* Sets the operand of an instruction previously emitted with EMIT_RESERVE */
-#define SET_OPERAND(P, addrvar, operand)    do{*((w_ptr *)(P->code + (addrvar))) = operand;}while(0)
+#define SET_OPERAND(P, addrvar, operand)    do{*((w_ptr *)(P->code + (addrvar))) = (operand);}while(0)
 
 #define INTERN_STRING(P, str, len) do{if(intern_string(P, str, len) == EMIT_ERROR) return 0;}while(0)
 
@@ -597,7 +604,8 @@ static w_ptr get_proc(Parser *parser, w_ptr name) {
 }
 
 static int get_token(Parser *parser) {
-    int c, i, k;
+    int c, k;
+    w_uint i;
 
     do {
         c = get_char(parser);
@@ -925,7 +933,7 @@ static void start_loop(Parser *parser, w_uint type, destinations *breaks, destin
 }
 
 static void fix_breaks_and_continues(Parser *parser, w_ptr bdest, w_ptr cdest) {
-    int i;
+    w_uint i;
     for(i = 0; i < parser->breaks->n; i++) {
         SET_OPERAND(parser, parser->breaks->addr[i], bdest);
     }
@@ -999,7 +1007,8 @@ static int parse_stmt(Parser *parser) {
             if(!parse_expr(parser)) return 0;
             EMIT_PTR(parser, popop, a);
         } else {
-            w_uint nargs = 0, opcode = I_CALL;
+            w_uint nargs = 0;
+            w_op_t opcode = I_CALL;
             W_proc *proc;
             w_ptr proc_ptr, name = intern_string(parser, parser->lexeme, parser->len);
             if(name == EMIT_ERROR) return 0;
@@ -1044,10 +1053,10 @@ noargs_1:
             }
 
             EMIT_OPR(parser, I_SAVEBP, nargs);
-            *((w_uint *)(parser->code + parser->ncode)) = opcode | WORD_OPERAND;
-            parser->ncode += sizeof(opcode);
-            *((w_uint *)(parser->code + parser->ncode)) = name;
-            parser->ncode += sizeof(name);
+            *((w_op_t *)(parser->code + parser->ncode)) = opcode | WORD_OPERAND;
+            parser->ncode += sizeof(w_op_t);
+            *((w_ptr *)(parser->code + parser->ncode)) = name;
+            parser->ncode += sizeof(w_ptr);
 
         }
     } else if(accept(parser, TT_FUNCTION)) {
@@ -1520,7 +1529,8 @@ static int parse_value(Parser *parser) {
                 EMIT(parser, I_AGET);
             }
         } else if(peek(parser, '(')) {
-            w_uint nargs = 0, opcode = I_CALL;
+            w_uint nargs = 0;
+            w_op_t opcode = I_CALL;
             w_ptr proc_ptr;
             W_proc *proc;
             name = intern_string(parser, parser->lexeme, parser->len);
@@ -1556,10 +1566,14 @@ static int parse_value(Parser *parser) {
             }
 
             EMIT_OPR(parser, I_SAVEBP, nargs);
-            *((w_uint *)(parser->code + parser->ncode)) = opcode | WORD_OPERAND;
-            parser->ncode += sizeof(opcode);
-            *((w_uint *)(parser->code + parser->ncode)) = name;
-            parser->ncode += sizeof(name);
+            if(parser->ncode + sizeof(w_op_t) + sizeof(w_ptr) >= W_MAX_CODE) {
+                w_error("%u: insufficient code space", parser->line);
+                return EMIT_ERROR;
+            }
+            *((w_op_t *)(parser->code + parser->ncode)) = opcode | WORD_OPERAND;
+            parser->ncode += sizeof(w_op_t);
+            *((w_ptr *)(parser->code + parser->ncode)) = name;
+            parser->ncode += sizeof(w_int);
             EMIT_OPR(parser, I_PUSHG, 0);
 
         } else {
@@ -1596,7 +1610,7 @@ static int parse_value(Parser *parser) {
         EMIT(parser, I_DIM);
         *((w_ptr *)(parser->code + pos)) |= WORD_OPERAND;
         pos = parser->ncode;
-        EMIT(parser, I_NOP);
+        parser->ncode += sizeof(w_int);
         if(!accept(parser, ']')) {
             do {
                 accept(parser, TT_NEWLINE); /* newlines after the comma are accepted */
@@ -1615,7 +1629,7 @@ static int parse_value(Parser *parser) {
         EMIT(parser, I_DICT);
         *((w_ptr *)(parser->code + pos)) |= WORD_OPERAND;
         pos = parser->ncode;
-        EMIT(parser, I_NOP);
+        parser->ncode += sizeof(w_int);
         if(!accept(parser, '}')) {
             do {
                 accept(parser, TT_NEWLINE); /* newlines after the comma are accepted */
@@ -1686,24 +1700,26 @@ static w_ptr bc_c_alloc(W_bytecode *bc, w_ptr size) {
 
 static w_uint find_line_meta(const char *meta, w_ptr pc);
 
-#define WORD_DEREF(buffer, ptr) *((w_uint *)(buffer + ptr))
+#define OP_DEREF(buffer, ptr) *((w_op_t *)(buffer + ptr))
+#define OPERAND_DEREF(buffer, ptr) *((w_uint *)(buffer + ptr))
 
-static w_uint decode(unsigned char *code, w_ptr *pc, w_uint *operand) {
-    w_uint opcode = WORD_DEREF(code, *pc);
-    w_uint op = opcode & 0x3F;
-    *pc += 2;
+static w_op_t decode(unsigned char *code, w_ptr *pc, w_int *operand) {
+    w_op_t opcode = OP_DEREF(code, *pc);
+    w_op_t op = opcode & 0x3F;
+    *pc += sizeof(w_op_t);
     if(opcode & BYTE_OPERAND) {
         *operand = (opcode >> 8) & 0xFF;
     } else if(opcode & WORD_OPERAND) {
-        *operand = WORD_DEREF(code, *pc);
-        *pc += 2;
+        *operand = OPERAND_DEREF(code, *pc);
+        *pc += sizeof(*operand);
     }
     return op;
 }
 
 static int resolve_procs(W_bytecode *bc) {
     w_ptr p = 0, a;
-    w_uint opcode, operand = 0, addr;
+    w_uint opcode, addr;
+    w_int operand = 0;
 
     const W_bytecode_header *hdr = REAL_ADDR(bc->rom, 0);
     unsigned char *code = REAL_ADDR(bc->rom, hdr->code_offset);
@@ -1721,7 +1737,7 @@ static int resolve_procs(W_bytecode *bc) {
                 if(proc->dest != SENTINEL) {
                     char *lname = REAL_ADDR(meta, proc->name + sizeof(struct W_string_head));
                     if(!strcmp(name, lname)) {
-                        WORD_DEREF(code, addr + sizeof(addr)) = proc->dest;
+                        OPERAND_DEREF(code, addr + sizeof(w_op_t)) = proc->dest;
                         goto next;
                     }
                 }
@@ -1821,6 +1837,9 @@ static int compile_pass(W_bytecode *bc, struct input_reader *reader) {
 }
 
 static void init_bytecode(W_bytecode *bc) {
+    /* It is rather important that these are all the same size: */
+    assert(sizeof(w_uint) == sizeof(w_int) && sizeof(w_uint)  == sizeof(w_ptr));
+
     bc->romsize = 0;
     memset(bc->rom, 0, W_MAX_ROM);
 }
@@ -1939,7 +1958,8 @@ static void out_string(const char *s) {
 
 static void dump_bytecode(const W_bytecode *bc) {
     w_ptr p = 0, a;
-    w_uint opcode, operand = 0;
+    w_uint opcode;
+    w_int operand = 0;
 
     const W_bytecode_header *hdr = REAL_ADDR(bc->rom, 0);
     unsigned char *code = REAL_ADDR(bc->rom, hdr->code_offset);
@@ -2001,7 +2021,7 @@ static void dump_bytecode(const W_bytecode *bc) {
                 a = metahdr->procs;
                 while(a) {
                     W_proc *proc = REAL_ADDR(meta, a);
-                    if(proc->dest == operand) {
+                    if(proc->dest == (w_ptr)operand) {
                         char *vname = REAL_ADDR(meta, proc->name + sizeof(struct W_string_head));
                         out_string(vname);
                         break;
@@ -2033,6 +2053,7 @@ static void dump_bytecode(const W_bytecode *bc) {
             case I_NEXT : w_printf("%-8s %04X\n", "NEXT", (w_int)operand); break;
             case I_DUP : w_printf("%-8s\n", "DUP"); break;
             case I_CLR : w_printf("%-8s\n", "CLR"); break;
+            default : w_printf("??? %-04X %-08X; indecipherable\n", opcode, operand); break;
         }
     }
 }
@@ -2132,8 +2153,7 @@ going to run the bytecode has the same functions as the one that was used
 to compile it (If they differ you're going to have some hurt).
 https://en.wikipedia.org/wiki/Fletcher%27s_checksum#Straightforward */
 static w_uint get_checksum() {
-    w_uint sum1 = 0, sum2 = 0;
-    int i, j;
+    w_uint sum1 = 0, sum2 = 0, i, j;
     for(i = 0; i < num_functions; i++) {
         for(j = 0; functions[i].name[j]; j++) {
             sum1 = (sum1 + functions[i].name[j]) % 255;
@@ -2178,6 +2198,10 @@ error:
 
 /* For fixing endianess issues */
 static w_uint fix_uint(w_uint in) {
+    /* FIXME: This will have some issues in the 32-bit version.
+    The only reason I haven't encountered them yet is because I
+    haven't run the 32-bit build on big endian computers */
+    assert(sizeof(w_uint) == 2);
     return ((in >> 8) & 0xFF) + ((in & 0xFF) << 8);
 }
 
@@ -2414,7 +2438,7 @@ https://en.wikipedia.org/wiki/Mark-compact_algorithm#LISP2_algorithm
 https://github.com/munificent/lisp2-gc
 */
 static void mark_value(W_runtime *rt, W_value *val) {
-    int i;
+    w_uint i;
     if(val->type == WV_DSTR) {
         HeapObj *obj = REAL_ADDR(rt->ram, val->v.sp);
         if(obj->mark) return;
@@ -2537,7 +2561,7 @@ static unsigned int garbage_collect(W_runtime *rt) {
 #endif
             if(obj->type == HO_ARRAY) {
                 HeapArray *arr = (HeapArray *)obj;
-                int i;
+                w_uint i;
                 for(i = 0; i < arr->dim; i++) {
 #if DEBUG_GC
                     w_printf(" * Visiting array element [%d]:\n", i);
@@ -2635,7 +2659,7 @@ static w_ptr rt_alloc(W_runtime *rt, HOType type, w_uint size) {
 
 static w_ptr dim(W_runtime *rt, w_uint capacity) {
     HeapArray *array;
-    int index;
+    w_uint index;
 #if FLEXIBLE_ARRAY
     w_ptr ap = rt_alloc(rt, HO_ARRAY, sizeof(HeapArray) + capacity * sizeof(W_value));
 #else
@@ -2671,16 +2695,16 @@ int w_array_len(W_runtime *rt, W_value *arrayv) {
     return array->dim;
 }
 
-W_value *w_array_get(W_runtime *rt, W_value *arrayv, int elem) {
+W_value *w_array_get(W_runtime *rt, W_value *arrayv, w_uint elem) {
     HeapArray *array;
     if(arrayv->type != WV_ARR) return 0;
     array = REAL_ADDR(rt->ram, arrayv->v.ap);
-    if(elem < 0 || elem > array->dim)
+    if(elem > array->dim)
         return NULL;
     return &array->elements[elem];
 }
 
-int w_array_set(W_runtime *rt, int elem) {
+int w_array_set(W_runtime *rt, w_uint elem) {
     HeapArray *array;
     W_value *arrayv, *val;
     assert(rt->sp > 1);
@@ -2689,7 +2713,7 @@ int w_array_set(W_runtime *rt, int elem) {
     if(arrayv->type != WV_ARR)
         return 0;
     array = REAL_ADDR(rt->ram, arrayv->v.ap);
-    if(elem < 0 || elem > array->dim)
+    if(elem > array->dim)
         return 0;
     array->elements[elem] = *val;
     rt->sp--;
@@ -2803,7 +2827,7 @@ static W_value *dict_get(W_runtime *rt, W_value *dictv, W_value *keyv) {
 }
 
 static int rehash(W_runtime *rt, W_value *dictv) {
-    int i;
+    w_uint i;
     HeapDict *dict = REAL_ADDR(rt->ram, dictv->v.ap);
     HeapArray *buckets = REAL_ADDR(rt->ram, dict->buckets.v.ap), *new_buckets;
     w_ptr new_buckets_ptr;
@@ -3005,7 +3029,7 @@ int w_dict_set(W_runtime *rt, const char *key) {
 }
 
 static w_uint find_line_meta(const char *meta, w_ptr pc) {
-    w_ptr a, last = SENTINEL;
+    w_ptr a, last = pc+1;
     W_meta_header *metahdr = (W_meta_header *)meta;
     if(!metahdr->lines)
         return 0;
@@ -3033,6 +3057,9 @@ w_uint w_current_line(W_runtime *rt) {
 int w_init_runtime(W_runtime *rt, W_bytecode *bc) {
     const W_bytecode_header *hdr;
     w_ptr ptr;
+
+    /* It is rather important that these are all the same size: */
+    assert(sizeof(w_uint) == sizeof(w_int) && sizeof(w_uint)  == sizeof(w_ptr));
 
     if(!bc || !rt)
         return w_error("w_init_runtime: bad arguments");
@@ -3123,10 +3150,10 @@ static int valid_operand(W_value *v) {
 }
 
 static int run(W_runtime *rt, w_ptr pc) {
-    w_uint opcode, operand = 0, ctr = 0, tmp;
+    w_uint opcode, index, ctr = 0;
     W_value *var, *stack = rt->stack;
     HeapArray *array;
-    w_int index;
+    w_int operand = 0, tmp;
 
     unsigned char *code = rt->code;
 
@@ -3325,7 +3352,7 @@ static int run(W_runtime *rt, w_ptr pc) {
                 argc = rt->sp - rt->bp - 1;
                 argv = &stack[rt->bp];
 
-                assert(operand < num_functions);
+                assert((w_uint)operand < num_functions);
                 function = functions[operand].fun;
 
                 /* Return 0 by default */
@@ -3605,7 +3632,7 @@ int w_start_call(W_runtime *rt, const char *sub, W_caller *caller) {
     w_ptr a;
     W_meta_header *metahdr = (W_meta_header *)rt->meta;
 
-    assert(rt->ncode > 0 && *((w_uint*)&rt->code[rt->ncode-2]) == I_END);
+    assert(rt->ncode > 0 && *((w_op_t*)&rt->code[rt->ncode-sizeof(w_op_t)]) == I_END);
 
     if(w_yielded(rt)) {
         w_error("w_start_call: interpreter is yielded");
@@ -3629,7 +3656,7 @@ int w_start_call(W_runtime *rt, const char *sub, W_caller *caller) {
     }
 
     if(caller->dest == SENTINEL) {
-        int i;
+        w_uint i;
         for(i = 0; i < num_functions; i++) {
             if(!my_stricmp(sub, functions[i].name)) {
                 caller->is_bif = 1;
@@ -3638,7 +3665,7 @@ int w_start_call(W_runtime *rt, const char *sub, W_caller *caller) {
             }
         }
         if(caller->dest == SENTINEL)
-        return -1; /* not found */
+            return -1; /* not found */
     }
 
     caller->savbp = rt->bp;
@@ -3852,7 +3879,7 @@ void w_details() {
 }
 
 void show_value(W_runtime *rt, W_value *val) {
-    int i;
+    w_uint i;
     if(val->type == WV_NUM) {
         w_printf("%d", w_as_number(rt, val));
     } else if(val->type == WV_DSTR || val->type == WV_CSTR) {
@@ -3886,7 +3913,7 @@ void show_value(W_runtime *rt, W_value *val) {
 }
 
 int w_show_variables(W_runtime *rt) {
-    int i;
+    w_uint i;
     W_value *val = rt->globals;
     HeapDict *dic = REAL_ADDR(rt->ram, val->v.ap);
     HeapArray *array = REAL_ADDR(rt->ram, dic->buckets.v.ap);
@@ -4032,7 +4059,7 @@ const char *w_as_string_cvrt(W_runtime *rt, W_value *val) {
 #if HAS_SNPRINTF
         snprintf(buffer, 32, "%d", val->v.n);
 #else
-        sprintf(buffer, "%d", val->v.n);
+        sprintf(buffer, "%ld", val->v.n);
         assert(strlen(buffer) < 32);
 #endif
         val->v.sp = ptr;
@@ -4197,7 +4224,7 @@ static int bif_redim(W_runtime *rt, int argc, W_value *argv) {
     arrayIn = REAL_ADDR(rt->ram, argv[0].v.ap);
     arrayOut = REAL_ADDR(rt->ram, rt->variables[0].v.ap);
 
-    if(n > arrayIn->dim) n = arrayIn->dim;
+    if((w_uint)n > arrayIn->dim) n = arrayIn->dim;
     memcpy(arrayOut->elements, arrayIn->elements, n * sizeof arrayIn->elements[0]);
 
     return 1;
@@ -4688,7 +4715,7 @@ static int bif_copy(W_runtime *rt, int argc, W_value *argv) {
     if(argc < 1)
         return w_error("%u: COPY() expects an argument", w_current_line(rt));
     if(w_is_array(&argv[0])) {
-        int i;
+        w_uint i;
         HeapArray *array = REAL_ADDR(rt->ram, argv[0].v.ap), *dest;
         W_value ret;
 
@@ -4708,7 +4735,7 @@ static int bif_copy(W_runtime *rt, int argc, W_value *argv) {
     } else if(w_is_dict(&argv[0])) {
         HeapDict *dic = REAL_ADDR(rt->ram, argv[0].v.ap);
         W_value ret, *key;
-        int n = 8;
+        w_uint n = 8;
 
         while(n < dic->fill) n <<= 1;
 
@@ -4739,7 +4766,7 @@ static int bif_find(W_runtime *rt, int argc, W_value *argv) {
     if(argc < 2)
         return w_error("%u: FIND() expects two arguments", w_current_line(rt));
     if(w_is_array(&argv[0])) {
-        int i;
+        w_uint i;
         HeapArray *array = REAL_ADDR(rt->ram, argv[0].v.ap);
         for(i = 0; i < array->dim; i++) {
             if(!w_value_cmp(rt, &argv[1], &array->elements[i]))
@@ -4797,7 +4824,7 @@ static int bif_sort(W_runtime *rt, int argc, W_value *argv) {
  */
 static int bif_reverse(W_runtime *rt, int argc, W_value *argv) {
     if(argc > 0 && w_is_array(&argv[0])) {
-        int i, j;
+        w_uint i, j;
         HeapArray *array = REAL_ADDR(rt->ram, argv[0].v.ap);
         for(i = 0, j = array->dim - 1; i < array->dim / 2; i++, j--) {
             W_value t = array->elements[i];
