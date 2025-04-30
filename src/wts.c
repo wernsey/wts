@@ -9,16 +9,35 @@ WTS - What The Script!?
  *
  *  * 32-bit version
  *     [x] Get the code working with 32-bit `w_int` and `w_ptr` types
- *         [ ] Need some compiler flag to choose between 16- and 32-bit builds
+ *         [x] Need some compiler flag to choose between 16- and 32-bit builds
+ *             * It is now controlled through `WTS_32BIT`
+ *             * I think `WTS_32BIT` should default to 0 because the 16-bit build is most portable
  *         [ ] There needs to be some indicator in the bytecode file to say which one was used
  *             * I think it's sufficient to just reject bytecode that was compiled with
  *               a different width
  *         [ ] The `fix_endianess()` function is broken for the 32-bit build.
  *             * I don't even think I'll be able to find a 32-bit big endian computer
  *               to test with, so maybe I should just disable it in the 32-bit case...
+ *     [ ] Need to test the 16-bit version properly.
+ *         [ ] The TCC build has some issues: see the syntax.bas and beer.bas examples.
+ *             It looks like numbers aren't converted to strings properly.
  *     [x] The opcode part of the instruction can stay a 16-bit integer
- *         [ ] In the 32-bit build, the `WORD_OPERAND` actually becomes a `DWORD_OPERAND`
- *         [ ] I could allow for a 16-bit operand to make the bytecode more compact
+ *         * In the 32-bit build, the `WORD_OPERAND` actually becomes a `DWORD_OPERAND`
+ *         [x] I could allow for a 16-bit operand to make the bytecode more compact
+ *             * See `SHORT_OPERAND`
+ *             * `JMP`, `JZ`, `CALL`, etc. instructions will still generate `WORD_OPERAND`
+ *               instructions for practical reasons (some of the operands are only known
+ *               in the second pass, so we need to ensure there's space).
+ *     [ ] Now that we have 32-bit integers working, we can consider 32-bit floats...
+ *         * I'm thinking that I need to replace `w_int` with `w_num` that is
+ *           typedefed to `float` in this case
+ *         [ ] I'll need to audit every place a `w_int` is used to see if it will break if a
+ *             float is used instead. The places where `w_ptr` and `w_uint` are used should
+ *             not be affected.
+ *         * I should probably replace the `operand` with a `union {w_ptr, w_num}` in the
+ *           emit and decode functions' parameters
+ *         * The `SHORT_OPERAND` won't work anymore...
+ *         [ ] It will need a change on the lexer side
  *  [ ] Need some other API functions to manipulate arrays and dicts.
  *      * I think the best way would be to get the array/dict to the top of the stack,
  *        retrieve it as a `W_value` pointer, and then manipulate it from there.
@@ -165,6 +184,8 @@ Also the number of clauses (comma separated literals) per CASE. */
 /* Operators recognised by the lexer */
 #define OPERATORS "+-*/&()[]=<>,;:@{}"
 
+/* _Sentinel_ value for garbage collection and hash tables
+(0xFFFF or 0xFFFFFFFF, depending on WTS_32BIT) */
 #define SENTINEL ((w_uint)~0)
 
 /* These compilers don't have snprintf and vsnprintf */
@@ -448,8 +469,11 @@ static w_ptr emit(Parser *parser, w_op_t opcode) {
     return addr;
 }
 
-#define BYTE_OPERAND 0x40
-#define WORD_OPERAND 0x80
+#define BYTE_OPERAND    0x40
+#define WORD_OPERAND    0x80
+#if WTS_32BIT
+#  define SHORT_OPERAND 0xC0
+#endif
 
 static w_ptr emit_opr(Parser *parser, w_op_t opcode, w_int operand) {
     w_ptr addr = parser->ncode;
@@ -463,6 +487,18 @@ static w_ptr emit_opr(Parser *parser, w_op_t opcode, w_int operand) {
     if(operand >= 0 && operand <= 0xFF) {
         *((w_op_t *)(parser->code + parser->ncode)) = opcode | BYTE_OPERAND | ((unsigned char)operand << 8);
         parser->ncode += sizeof(w_op_t);
+#if WTS_32BIT
+    } else if(operand >= -32768 && operand <= 32767) {
+        /* in theory you can stretch this to 24 bits by using the high byte of opcode */
+        *((w_op_t *)(parser->code + parser->ncode)) = opcode | SHORT_OPERAND;
+        parser->ncode += sizeof(w_op_t);
+        if(parser->ncode + sizeof(w_word) >= W_MAX_CODE) {
+            w_error("%u: insufficient code space", parser->line);
+            return EMIT_ERROR;
+        }
+        *((w_word *)(parser->code + parser->ncode)) = (w_word)operand;
+        parser->ncode += sizeof(w_word);
+#endif
     } else {
         *((w_op_t *)(parser->code + parser->ncode)) = opcode | WORD_OPERAND;
         parser->ncode += sizeof(w_op_t);
@@ -1700,16 +1736,20 @@ static w_ptr bc_c_alloc(W_bytecode *bc, w_ptr size) {
 
 static w_uint find_line_meta(const char *meta, w_ptr pc);
 
-#define OP_DEREF(buffer, ptr) *((w_op_t *)(buffer + ptr))
 #define OPERAND_DEREF(buffer, ptr) *((w_uint *)(buffer + ptr))
 
 static w_op_t decode(unsigned char *code, w_ptr *pc, w_int *operand) {
-    w_op_t opcode = OP_DEREF(code, *pc);
+    w_op_t opcode = *((w_op_t *)(code + *pc));
     w_op_t op = opcode & 0x3F;
     *pc += sizeof(w_op_t);
-    if(opcode & BYTE_OPERAND) {
+    if((opcode & 0xC0) == BYTE_OPERAND) {
         *operand = (opcode >> 8) & 0xFF;
-    } else if(opcode & WORD_OPERAND) {
+#if WTS_32BIT
+    } else if((opcode & 0xC0) == SHORT_OPERAND) {
+        *operand = *((w_word *)(code + *pc));
+        *pc += sizeof(w_word);
+#endif
+    } else if((opcode & 0xC0) == WORD_OPERAND) {
         *operand = OPERAND_DEREF(code, *pc);
         *pc += sizeof(*operand);
     }
@@ -2198,10 +2238,6 @@ error:
 
 /* For fixing endianess issues */
 static w_uint fix_uint(w_uint in) {
-    /* FIXME: This will have some issues in the 32-bit version.
-    The only reason I haven't encountered them yet is because I
-    haven't run the 32-bit build on big endian computers */
-    assert(sizeof(w_uint) == 2);
     return ((in >> 8) & 0xFF) + ((in & 0xFF) << 8);
 }
 
@@ -2223,6 +2259,11 @@ static void fix_endianess(W_bytecode *bc) {
     W_bytecode_header *hdr = REAL_ADDR(bc->rom, 0);
     char *meta;
     W_meta_header *metahdr;
+
+    /* FIXME: This will have some issues in the 32-bit version.
+    The only reason I haven't encountered them yet is because I
+    haven't run the 32-bit build on big endian computers */
+    assert(sizeof(w_uint) == 2);
 
     hdr->code_offset = fix_uint(hdr->code_offset);
     hdr->code_size = fix_uint(hdr->code_size);

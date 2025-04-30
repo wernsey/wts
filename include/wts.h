@@ -67,15 +67,21 @@ extern "C" {
  *      index into either the interpreter's RAM or ROM, depending on context).
  */
 
+#ifndef WTS_32BIT
+#  define WTS_32BIT 0
+#endif
+
 typedef unsigned short  w_op_t;
-#if 0
-typedef signed short    w_int;
-typedef unsigned short  w_uint;
-typedef unsigned short  w_ptr;
-#else
+
+#if WTS_32BIT
 typedef signed int      w_int;
 typedef unsigned int    w_uint;
 typedef unsigned int    w_ptr;
+typedef signed short    w_word;
+#else
+typedef signed short    w_int;
+typedef unsigned short  w_uint;
+typedef unsigned short  w_ptr;
 #endif
 
 typedef enum {WV_NUM, WV_DSTR, WV_CSTR, WV_ARR, WV_DICT, WV_CONS, WV_PTR} W_type;
