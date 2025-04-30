@@ -180,9 +180,10 @@ int main(int argc, char *argv[]) {
 
     if(!bfile) {
         if(optind < argc) {
-            file = fopen(argv[optind], "r");
+            const char *filename = argv[optind++];
+            file = fopen(filename, "r");
             if(!file) {
-                w_error("unable to open %s", argv[optind]);
+                w_error("unable to open %s", filename);
                 return 1;
             }
             if(!w_compile_file(&bytecodes, file)) {
@@ -191,7 +192,7 @@ int main(int argc, char *argv[]) {
                 return 1;
             }
             fclose(file);
-            if(verbose) printf("* Script %s compiled\n", argv[optind]);
+            if(verbose) printf("* Script %s compiled\n", filename);
         } else {
             usage(argv[0], stderr, 0);
             return 1;
@@ -242,7 +243,6 @@ int main(int argc, char *argv[]) {
 		if(verbose) printf("RAM loaded from %s\n", load_ram_file);
 	}
 
-	++optind;
 	w_dim(&runtime, argc - optind);
 	for(i = 0; optind < argc; optind++, i++) {
 		if(verbose) printf("args[%d] = %s\n", i, argv[optind]);

@@ -12,12 +12,10 @@ WTS - What The Script!?
  *         [x] Need some compiler flag to choose between 16- and 32-bit builds
  *             * It is now controlled through `WTS_32BIT`
  *             * I think `WTS_32BIT` should default to 0 because the 16-bit build is most portable
- *         [ ] There needs to be some indicator in the bytecode file to say which one was used
- *             * I think it's sufficient to just reject bytecode that was compiled with
- *               a different width
- *         [ ] The `fix_endianess()` function is broken for the 32-bit build.
- *             * I don't even think I'll be able to find a 32-bit big endian computer
- *               to test with, so maybe I should just disable it in the 32-bit case...
+ *         [x] ~~There needs to be some indicator in the bytecode file to say which one was used~~
+ *             * The high-nibble of the `version` byte in the header tells you.
+ *         * The `fix_endianess()` function is broken for the 32-bit build, but I've decided against
+ *           fixing it for the time being.
  *     [ ] Need to test the 16-bit version properly.
  *         [ ] The TCC build has some issues: see the syntax.bas and beer.bas examples.
  *             It looks like numbers aren't converted to strings properly.
@@ -30,42 +28,30 @@ WTS - What The Script!?
  *               in the second pass, so we need to ensure there's space).
  *     [ ] Now that we have 32-bit integers working, we can consider 32-bit floats...
  *         * I'm thinking that I need to replace `w_int` with `w_num` that is
- *           typedefed to `float` in this case
- *         [ ] I'll need to audit every place a `w_int` is used to see if it will break if a
+ *           typedef'ed to `float` in this case.
+ *         [x] I'll need to audit every place a `w_int` is used to see if it will break if a
  *             float is used instead. The places where `w_ptr` and `w_uint` are used should
  *             not be affected.
- *         * I should probably replace the `operand` with a `union {w_ptr, w_num}` in the
- *           emit and decode functions' parameters
+ *         [ ] I should probably replace the `operand` with a `union {w_ptr, w_num}` in the
+ *             emit and decode functions' parameters
  *         * The `SHORT_OPERAND` won't work anymore...
- *         [ ] It will need a change on the lexer side
- *  [ ] Need some other API functions to manipulate arrays and dicts.
+ *         [ ] Floats will need a change on the lexer side
+ *  [ ] Short-circuiting on the `AND` and `OR` operations...
+ *  [ ] Replace the expression parser with a Pratt parser
+ *  [ ] I'm starting to regret making linefeeds significant.
+ *      * I should consider using semi-colons instead.
+ *  [ ] Need some other C API functions to manipulate arrays and dicts.
  *      * I think the best way would be to get the array/dict to the top of the stack,
  *        retrieve it as a `W_value` pointer, and then manipulate it from there.
- *  [ ] The API as a whole needs some TLC
+ *  [ ] The API documentation as a whole needs some TLC
  *     [ ] Lots of stuff still undocumented.
  *     [ ] The documentation in **wts.h** is really disorganised.
  *         For example: `w_dim()` and `w_dict()` are related to `w_push_string()` and `w_push_number()`,
  *         but the declarations are all over **wts.h**
  *     [ ] I really should use my own **d.awk** script instead of Markdeep
- *  [x] I'm going back and forth as to whether the global variables should be stored in
- *      a dict rather than on the "stack" as it's currently done.
- *      * I've been thinking that the runtime could be used as a simple in-memory database,
- *        but it would require changes to the way variables are stored.
- *      * Pros:
- *          - Variables can keep their values between different scripts. Currently variable
- *            `X` in one script has no relation to a variable `X` in another.
- *          - `w_set_variable()` will work even if the variable isn't used in the script.
- *      * Cons:
- *          - Performance overhead of doing a hash table lookup for every set/get of a
- *            global variable.
- *          - you can't use `WV_CSTR` strings as keys into the dicts, because they don't
- *            carry with the runtime (see my notes in `dict_put`).
- *  [x] Do we need some more Array functions?
- *      * ~~`DELETE(A,index)` that shifts all items above index down by one and decrements `A->dim`.~~
- *        ~~It ought to also work on dicts, though I suspect I'll need to add a _tombstone_ type.~~
- *      * ~~`INSERT(A,index,value)` - sounds useful, but it is now starting to add lots of complexity.~~
- *        ~~It will need to REDIM internally.~~
- *      * I've decided against these: They just add too much complexity, for both arrays and dicts
+ *  * Ideas for more built-in functions:
+ *      * `JOIN(array)` that returns a string of the array elements joined together
+ *      * Someting akin to SQL's `COALESCE()` function?
  *  [ ] API functions that rely on `FILE*` arguments should be reconsidered so
  *      that it could be used where filesystems are unavailable:
  *      * There ought to be variants of the `w_save_bytecode()` and `w_load_bytecode()`
@@ -73,7 +59,6 @@ WTS - What The Script!?
  *        write and read the bytecode to.
  *      * I've considered [_frobbing_][memfrob] the string constants in the saved bytecode,
  *        but it seems superfluous
- *  [x] It ought to be possible to save the VM's RAM to a file and restore it later.
  *  [ ] I wonder how difficult it could be to turn into an [Actually Portable Executable][ape].
  *      See also [cosmopolitan][]
  *
@@ -379,9 +364,9 @@ typedef struct parser {
     int clexeme;
 
     char *lexeme;
-    w_int lpos, len, llen[2];
+    w_uint lpos, len, llen[2];
 
-    w_int fun_index, last_fun;
+    w_uint fun_index, last_fun;
 
     /* Storage for code */
     unsigned char code[W_MAX_CODE];
@@ -1609,7 +1594,7 @@ static int parse_value(Parser *parser) {
             *((w_op_t *)(parser->code + parser->ncode)) = opcode | WORD_OPERAND;
             parser->ncode += sizeof(w_op_t);
             *((w_ptr *)(parser->code + parser->ncode)) = name;
-            parser->ncode += sizeof(w_int);
+            parser->ncode += sizeof(w_ptr);
             EMIT_OPR(parser, I_PUSHG, 0);
 
         } else {
@@ -1646,7 +1631,7 @@ static int parse_value(Parser *parser) {
         EMIT(parser, I_DIM);
         *((w_ptr *)(parser->code + pos)) |= WORD_OPERAND;
         pos = parser->ncode;
-        parser->ncode += sizeof(w_int);
+        parser->ncode += sizeof(w_ptr);
         if(!accept(parser, ']')) {
             do {
                 accept(parser, TT_NEWLINE); /* newlines after the comma are accepted */
@@ -1665,7 +1650,7 @@ static int parse_value(Parser *parser) {
         EMIT(parser, I_DICT);
         *((w_ptr *)(parser->code + pos)) |= WORD_OPERAND;
         pos = parser->ncode;
-        parser->ncode += sizeof(w_int);
+        parser->ncode += sizeof(w_ptr);
         if(!accept(parser, '}')) {
             do {
                 accept(parser, TT_NEWLINE); /* newlines after the comma are accepted */
@@ -2215,7 +2200,7 @@ int w_save_bytecode(const W_bytecode *bc, const char *filename) {
     }
 
     strcpy(hdr.sig, "BC");
-    hdr.version = FILE_VERSION;
+    hdr.version = FILE_VERSION | (sizeof(w_ptr) << 4);
     hdr.bom = 0xFEFF;
     hdr.chksum = get_checksum();
     hdr.romsize = bc->romsize;
@@ -2236,7 +2221,10 @@ error:
     return rv;
 }
 
-/* For fixing endianess issues */
+#if !WTS_32BIT
+/* For fixing endianess issues in the 16-bit build.
+I've decided against fixing these in the 32-bit build.
+*/
 static w_uint fix_uint(w_uint in) {
     return ((in >> 8) & 0xFF) + ((in & 0xFF) << 8);
 }
@@ -2260,9 +2248,6 @@ static void fix_endianess(W_bytecode *bc) {
     char *meta;
     W_meta_header *metahdr;
 
-    /* FIXME: This will have some issues in the 32-bit version.
-    The only reason I haven't encountered them yet is because I
-    haven't run the 32-bit build on big endian computers */
     assert(sizeof(w_uint) == 2);
 
     hdr->code_offset = fix_uint(hdr->code_offset);
@@ -2322,6 +2307,7 @@ static void fix_endianess(W_bytecode *bc) {
 
     fix_bytecode(bc);
 }
+#endif
 
 int w_load_bytecode(W_bytecode *bc, const char *filename) {
     io_header hdr;
@@ -2345,6 +2331,11 @@ int w_load_bytecode(W_bytecode *bc, const char *filename) {
         w_error("w_load_bytecode: invalid file");
         goto error;
     }
+    if(((hdr.version & 0xF0) >> 4) != sizeof(w_ptr)) {
+        w_error("w_load_bytecode: mismatched word size");
+        goto error;
+    }
+
     if(hdr.bom != 0xFEFF) {
         if(hdr.bom == 0xFFFE) {
             swapped = 1;
@@ -2353,10 +2344,15 @@ int w_load_bytecode(W_bytecode *bc, const char *filename) {
             goto error;
         }
     }
-
     if(swapped) {
+#if !WTS_32BIT
         hdr.chksum = fix_uint(hdr.chksum);
         hdr.romsize = fix_uint(hdr.romsize);
+#else
+        /* For now I'm not going to fix the endianess in the 32-bit build. */
+        w_error("w_load_bytecode: mismatched endianess");
+        goto error;
+#endif
     }
 
     if(hdr.chksum != get_checksum()) {
@@ -2370,8 +2366,10 @@ int w_load_bytecode(W_bytecode *bc, const char *filename) {
         goto error;
     }
 
+#if !WTS_32BIT
     if(swapped)
         fix_endianess(bc);
+#endif
 
     rv = 1;
 
@@ -3218,7 +3216,7 @@ static int run(W_runtime *rt, w_ptr pc) {
                 if(rt->sp == MAX_STACK)
                     return w_error("%u: stack overflow @%d", find_line(rt, pc), __LINE__);
                 stack[rt->sp].type = WV_NUM;
-                stack[rt->sp].v.n = (w_int)operand;
+                stack[rt->sp].v.n = operand;
                 rt->sp++;
                 break;
 
