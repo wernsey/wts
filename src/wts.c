@@ -16,8 +16,8 @@ WTS - What The Script!?
  *             * The high-nibble of the `version` byte in the header tells you.
  *         * The `fix_endianess()` function is broken for the 32-bit build, but I've decided against
  *           fixing it for the time being.
- *     [ ] Need to test the 16-bit version properly.
- *         [ ] The TCC build has some issues: see the syntax.bas and beer.bas examples.
+ *     [x] Need to test the 16-bit version properly.
+ *         [x] The TCC build has some issues: see the syntax.bas and beer.bas examples.
  *             It looks like numbers aren't converted to strings properly.
  *     [x] The opcode part of the instruction can stay a 16-bit integer
  *         * In the 32-bit build, the `WORD_OPERAND` actually becomes a `DWORD_OPERAND`
@@ -1863,7 +1863,7 @@ static int compile_pass(W_bytecode *bc, struct input_reader *reader) {
 
 static void init_bytecode(W_bytecode *bc) {
     /* It is rather important that these are all the same size: */
-    assert(sizeof(w_uint) == sizeof(w_int) && sizeof(w_uint)  == sizeof(w_ptr));
+    assert(sizeof(w_uint) == sizeof(w_int) && sizeof(w_uint) == sizeof(w_ptr));
 
     bc->romsize = 0;
     memset(bc->rom, 0, W_MAX_ROM);
@@ -4098,7 +4098,7 @@ const char *w_as_string_cvrt(W_runtime *rt, W_value *val) {
 #if HAS_SNPRINTF
         snprintf(buffer, 32, "%d", val->v.n);
 #else
-        sprintf(buffer, "%ld", val->v.n);
+        sprintf(buffer, "%d", val->v.n);
         assert(strlen(buffer) < 32);
 #endif
         val->v.sp = ptr;

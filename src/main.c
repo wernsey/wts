@@ -150,10 +150,10 @@ int main(int argc, char *argv[]) {
 			case 'M': save_ram_file = optarg; break;
 			case 'm': load_ram_file = optarg; break;
             case 't':
-                printf("sizeof(w_op_t) = %lu\n", sizeof(w_op_t));
-                printf("sizeof(w_int)  = %lu\n", sizeof(w_int));
-                printf("sizeof(w_uint) = %lu\n", sizeof(w_uint));
-                printf("sizeof(w_ptr)  = %lu\n", sizeof(w_ptr));
+                printf("sizeof(w_op_t) = %u\n", (unsigned int)sizeof(w_op_t));
+                printf("sizeof(w_int)  = %u\n", (unsigned int)sizeof(w_int));
+                printf("sizeof(w_uint) = %u\n", (unsigned int)sizeof(w_uint));
+                printf("sizeof(w_ptr)  = %u\n", (unsigned int)sizeof(w_ptr));
                 return 0;
             case 'h': usage(argv[0], stdout, 1); return 0;
             case '?':
