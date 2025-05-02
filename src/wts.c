@@ -15,8 +15,6 @@ WTS - What The Script!?
  *           against fixing it for the time being (the original 16-bit version was meant to
  *           be portable across a variety of 16-bit retro machines, but I don't have that
  *           requirement for the 32-bit version).
- *     [x] ~~Now that we have 32-bit integers working, we can consider 32-bit floats...~~
- *         * I considered it, and decided it is not worth the effort.
  *  [ ] Short-circuiting on the `AND` and `OR` operations...
  *      * `A AND B` should be equivalent to `A ? B : 0`
  *      * `A OR B` should be equivalent to `A ? A : B`
@@ -32,7 +30,10 @@ WTS - What The Script!?
  *      * Implementing it should be easier once I've switched to a Pratt parser
  *  [ ] Replace the expression parser with a Pratt parser
  *      [x] Basic operators
- *      [ ] Function calls, Array and Dict expressions. See `parse_value()` in the old parser
+ *      [x] Function calls, Array and Dict expressions. See `parse_value()` in the old parser
+ *          [x] FIXME: Why does the string "C" not intern properly in this example?:
+ *              `./wts -iE test/select.bas`
+ *          [x] FIXME: Why does the `SELECT` in **test/select.bas** not work?
  *      [ ] My pratt parser still relies on some C99 features. It should be changed to work with C89
  *  [ ] I'm starting to regret making linefeeds significant.
  *      * I should consider using semi-colons instead.
@@ -1476,6 +1477,156 @@ static int nud_parens(Parser *parser, int token) {
 	return result;
 }
 
+static int nud_id(Parser *parser, int token) {
+
+    w_ptr a, name;
+    w_uint pushop, popop;
+    (void)token;
+    if(peek(parser, '[')) {
+        a = take_variable(parser, parser->lexeme, &pushop, &popop);
+        if(a == EMIT_ERROR) return 0;
+        EMIT_PTR(parser, pushop, a);
+        while(accept(parser, '[')) {
+            if(!parse_expr(parser)) return 0;
+            if(!expect(parser, ']')) return 0;
+            EMIT(parser, I_AGET);
+        }
+    } else if(peek(parser, '(')) {
+        w_uint nargs = 0;
+        w_op_t opcode = I_CALL;
+        w_ptr proc_ptr;
+        W_proc *proc;
+        name = intern_string(parser, parser->lexeme, parser->len);
+        if(name == EMIT_ERROR) return 0;
+        if(!accept(parser, '(')) return 0;
+        if(!accept(parser, ')')) {
+            while(1) {
+                accept(parser, TT_NEWLINE);
+                if(!parse_expr(parser)) return 0;
+                nargs++;
+                if(nargs > 32) return w_error("%u: too many arguments", parser->line);
+                if(!accept(parser, ',')) break;
+            }
+            if(!expect(parser, ')')) return 0;
+        }
+
+        proc_ptr = get_proc(parser, name);
+        if(proc_ptr) {
+            proc = REAL_ADDR(parser->meta, proc_ptr);
+            if(proc->dest != SENTINEL) {
+                proc = REAL_ADDR(parser->meta, proc_ptr);
+                if(proc->nargs != nargs) {
+                    char *pname = REAL_ADDR(parser->meta, proc->name + sizeof(struct W_string_head));
+                    return w_error("%u: %s expects %d args; got %d", parser->line, pname, proc->nargs, nargs);
+                }
+            }
+        } else {
+            /* Make a note of how many args we called the proc with
+            to check when the PROC is actually defined */
+            proc_ptr = set_proc(parser, name, SENTINEL);
+            proc = REAL_ADDR(parser->meta, proc_ptr);
+            proc->nargs = nargs;
+        }
+
+        EMIT_OPR(parser, I_SAVEBP, nargs);
+        if(parser->ncode + sizeof(w_op_t) + sizeof(w_ptr) >= W_MAX_CODE) {
+            w_error("%u: insufficient code space", parser->line);
+            return EMIT_ERROR;
+        }
+        *((w_op_t *)(parser->code + parser->ncode)) = opcode | WIDE_OPERAND;
+        parser->ncode += sizeof(w_op_t);
+        *((w_ptr *)(parser->code + parser->ncode)) = name;
+        parser->ncode += sizeof(w_ptr);
+        EMIT_OPR(parser, I_PUSHG, 0);
+
+    } else {
+        a = take_variable(parser, parser->lexeme, &pushop, &popop);
+        if(a == EMIT_ERROR) return 0;
+        /* TODO: Maybe if it turns out that there's a proc with the
+        same name we should give the user an error, because they
+        might be omitting the '()' when invoking the procedure */
+        EMIT_PTR(parser, pushop, a);
+    }
+    return 1;
+}
+
+static int nud_function(Parser *parser, int token) {
+    w_uint nargs = 0, fi = parser->last_fun;
+    (void)token;
+    if(!expect(parser, '(')) return 0;
+    if(!accept(parser, ')')) {
+        while(1) {
+            if(!expression(parser, 0)) return 0;
+            nargs++;
+            if(nargs > 32) return w_error("%u: too many arguments", parser->line);
+            if(!accept(parser, ',')) break;
+        }
+        if(!expect(parser, ')')) return 0;
+    }
+    assert(nargs < 256);
+    EMIT_OPR(parser, I_SAVEBP, nargs);
+    EMIT_PTR(parser, I_CALLX, fi);
+    EMIT_OPR(parser, I_PUSHG, 0);
+    return 1;
+}
+
+static int nud_array(Parser *parser, int token) {
+    w_uint elems = 0;
+    w_ptr pos = parser->ncode;
+    (void)token;
+    EMIT(parser, I_DIM);
+    *((w_ptr *)(parser->code + pos)) |= WIDE_OPERAND;
+    pos = parser->ncode;
+    parser->ncode += sizeof(w_ptr);
+    if(!accept(parser, ']')) {
+        do {
+            accept(parser, TT_NEWLINE); /* newlines after the comma are accepted */
+            if(peek(parser, ']')) break; /* comma before the closing brace: `,]` */
+            EMIT(parser, I_DUP);
+            EMIT_OPR(parser, I_PUSHN, ++elems);
+            if(!parse_expr(parser)) return 0;
+            EMIT(parser, I_ASET);
+        } while(accept(parser, ','));
+        if(!expect(parser, ']')) return 0;
+    }
+    *((w_ptr *)(parser->code + pos)) = elems;
+    return 1;
+}
+
+static int nud_dict(Parser *parser, int token) {
+    w_uint elems = 0, size = 8;
+    w_ptr pos = parser->ncode;
+    (void)token;
+    EMIT(parser, I_DICT);
+    *((w_ptr *)(parser->code + pos)) |= WIDE_OPERAND;
+    pos = parser->ncode;
+    parser->ncode += sizeof(w_ptr);
+    if(!accept(parser, '}')) {
+        do {
+            accept(parser, TT_NEWLINE); /* newlines after the comma are accepted */
+            if(peek(parser, '}')) break; /* comma before the closing brace: `,}` */
+            EMIT(parser, I_DUP);
+            if(accept(parser, TT_INT)) {
+                w_int value = w_atoi(parser->lexeme);
+                EMIT_OPR(parser, I_PUSHN, value);
+            } else if(accept(parser, TT_STR)) {
+                w_ptr a = intern_string(parser, parser->lexeme, parser->len);
+                if(a == EMIT_ERROR) return 0;
+                EMIT_PTR(parser, I_PUSHS, a);
+            } else
+                return w_error("%u: key expected", parser->line);
+            if(!expect(parser, ':')) return 0;
+            if(!parse_expr(parser)) return 0;
+            EMIT(parser, I_ASET);
+            elems++;
+        } while(accept(parser, ','));
+        if(!expect(parser, '}')) return 0;
+    }
+    while(size < elems * 4 / 3) size <<= 1;
+    *((w_ptr *)(parser->code + pos)) = size;
+    return 1;
+}
+
 static int binop(Parser *parser, int token) {
 	if(!expression(parser, prec(token))) return 0;
     switch(token) {
@@ -1508,6 +1659,12 @@ static const operator_t operators[] = {
 	[TT_INT] = { .nud = nud_literal},
 	[TT_STR] = { .nud = nud_literal},
 	[TT_NOT] = { .nud = nud_not},
+	[TT_ID] = { .nud = nud_id},
+	[TT_FUNCTION] = { .nud = nud_function},
+	['['] = { .nud = nud_array},
+	[']'] = {.lbp = 0},
+	['{'] = { .nud = nud_dict},
+	['}'] = {.lbp = 0},
 	['@'] = { .nud = nud_literal},
 	[TT_OR] = {.lbp = 50, .led = binop},
 	[TT_AND] = {.lbp = 60, .led = binop},
@@ -1533,7 +1690,7 @@ static int prec(int t) {
 
 static int expression(Parser *parser, int rbp) {
 	int t = parser->token;
-    next_sym(parser);
+    if(next_sym(parser) == TT_ERROR) return 0;
 	nud_t nud = operators[t].nud;
 	if(!nud)
 		return w_error("expression expected");
@@ -1553,9 +1710,11 @@ static int parse_expr(Parser *parser) {
     return expression(parser, 0);
 }
 
+/* TODO: `parse_literal` only used once, so you can inline it */
 static int parse_literal(Parser *parser) {
-    if(!nud_literal(parser, parser->token)) return 0;
-    return next_sym(parser) != TT_ERROR;
+    int t = parser->token;
+    next_sym(parser);
+    return nud_literal(parser, t);
 }
 /* @@@@@@@@@@ */
 #else
