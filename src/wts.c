@@ -29,7 +29,11 @@ WTS - What The Script!?
  *          (unless I can cleverly use the `I_DUP` instruction). The counter point is that we
  *          can get rid of the `I_AND` and `I_OR` instructions
  *        * Bytecode is less compact you might end up with more jumps
+ *      * Implementing it should be easier once I've switched to a Pratt parser
  *  [ ] Replace the expression parser with a Pratt parser
+ *      [x] Basic operators
+ *      [ ] Function calls, Array and Dict expressions. See `parse_value()` in the old parser
+ *      [ ] My pratt parser still relies on some C99 features. It should be changed to work with C89
  *  [ ] I'm starting to regret making linefeeds significant.
  *      * I should consider using semi-colons instead.
  *  [ ] Need some other C API functions to manipulate arrays and dicts.
@@ -839,6 +843,7 @@ static int parse_program(Parser *parser);
 static int parse_stmts(Parser *parser);
 static int parse_stmt(Parser *parser);
 static int parse_expr(Parser *parser);
+/* @@@@@
 static int parse_or(Parser *parser);
 static int parse_and(Parser *parser);
 static int parse_not(Parser *parser);
@@ -848,6 +853,7 @@ static int parse_term(Parser *parser);
 static int parse_factor(Parser *parser);
 static int parse_unary(Parser *parser);
 static int parse_value(Parser *parser);
+********/
 static int parse_literal(Parser *parser);
 
 /**
@@ -1412,6 +1418,147 @@ elseif:
     return 1;
 }
 
+#if 1
+/* @@@@@
+Pratt Parser for expressions
+*/
+
+typedef int (*nud_t)(Parser *, int);
+typedef int (*led_t)(Parser *, int);
+
+static int prec(int t);
+static int expression(Parser *parser, int rbp);
+
+static int nud_literal(Parser *parser, int token) {
+    w_ptr a;
+    if(token == TT_INT) {
+        w_int value = w_atoi(parser->lexeme);
+        EMIT_OPR(parser, I_PUSHN, value);
+    } else if(token == TT_STR) {
+        a = intern_string(parser, parser->lexeme, parser->len);
+        if(a == EMIT_ERROR) return 0;
+        EMIT_PTR(parser, I_PUSHS, a);
+    } else if(token == '@') {
+        /* TODO: The '@' will only work with global variables.
+        I might have to rethink what I do with local variables. */
+        if(!accept(parser, TT_ID))
+            return w_error("%u: Identifier expected after @", parser->line);
+        a = intern_string(parser, parser->lexeme, parser->len);
+        if(a == EMIT_ERROR) return 0;
+        EMIT_PTR(parser, I_PUSHS, a);
+    }
+    return 1;
+}
+
+static int nud_unary(Parser *parser, int token) {
+    if(token == '-')
+        EMIT_OPR(parser, I_PUSHN, 0);
+	if(!expression(parser, 100))
+        return 0;
+    if(token == '-')
+        EMIT(parser, I_SUB);
+    return 1;
+}
+
+static int nud_not(Parser *parser, int token) {
+	(void)token;
+	if(!expression(parser, 60))
+        return 0;
+    EMIT(parser, I_NOT);
+    return 1;
+}
+
+static int nud_parens(Parser *parser, int token) {
+	(void)token;
+    int result = expression(parser, 0);
+	if(!accept(parser, ')'))
+		return w_error("')' expected");
+	return result;
+}
+
+static int binop(Parser *parser, int token) {
+	if(!expression(parser, prec(token))) return 0;
+    switch(token) {
+		case '&': EMIT(parser, I_CAT); break;
+		case '+': EMIT(parser, I_ADD); break;
+		case '-': EMIT(parser, I_SUB); break;
+		case '*': EMIT(parser, I_MUL); break;
+		case '/': EMIT(parser, I_DIV); break;
+		case TT_MOD: EMIT(parser, I_MOD); break;
+		case '=':   EMIT(parser, I_CMPEQ); break;
+		case '<':   EMIT(parser, I_CMPLT); break;
+		case TT_LE: EMIT(parser, I_CMPLE); break;
+		case TT_NEQ: EMIT(parser, I_CMPEQ); EMIT(parser, I_NOT); break;
+		case '>':    EMIT(parser, I_CMPLE); EMIT(parser, I_NOT); break;
+		case TT_GE:  EMIT(parser, I_CMPLT); EMIT(parser, I_NOT); break;
+		case TT_AND: EMIT(parser, I_AND); break;
+		case TT_OR:  EMIT(parser, I_OR); break;
+        default: w_error("shouldn't happen :("); return 0;
+	}
+    return 1;
+}
+typedef struct {
+	int lbp;
+	nud_t nud;
+	led_t led;
+} operator_t;
+
+static const operator_t operators[] = {
+	[TT_END] = {.lbp = 0},
+	[TT_INT] = { .nud = nud_literal},
+	[TT_STR] = { .nud = nud_literal},
+	[TT_NOT] = { .nud = nud_not},
+	['@'] = { .nud = nud_literal},
+	[TT_OR] = {.lbp = 50, .led = binop},
+	[TT_AND] = {.lbp = 60, .led = binop},
+	['='] = {.lbp = 70, .led = binop},
+	['<'] = {.lbp = 70, .led = binop},
+	['>'] = {.lbp = 70, .led = binop},
+	[TT_NEQ] = {.lbp = 70, .led = binop},
+	[TT_LE] = {.lbp = 70, .led = binop},
+	[TT_GE] = {.lbp = 70, .led = binop},
+	['&'] = {.lbp = 80, .led = binop},
+	['-'] = {.lbp = 90, .nud = nud_unary, .led = binop},
+	['+'] = {.lbp = 90, .nud = nud_unary, .led = binop},
+	['*'] = {.lbp = 100, .led = binop},
+	['/'] = {.lbp = 100, .led = binop},
+	[TT_MOD] = {.lbp = 20, .led = binop},
+	['('] = {.nud = nud_parens},
+	[')'] = {.lbp = 0},
+};
+
+static int prec(int t) {
+	return operators[t].lbp;
+}
+
+static int expression(Parser *parser, int rbp) {
+	int t = parser->token;
+    next_sym(parser);
+	nud_t nud = operators[t].nud;
+	if(!nud)
+		return w_error("expression expected");
+	if(!nud(parser, t))
+        return 0;
+	while(rbp < operators[parser->token].lbp) {
+        t = parser->token;
+        if(next_sym(parser) == TT_ERROR) return 0;
+		assert(operators[t].led);
+		if(!operators[t].led(parser, t))
+            return 0;
+	}
+	return 1;
+}
+
+static int parse_expr(Parser *parser) {
+    return expression(parser, 0);
+}
+
+static int parse_literal(Parser *parser) {
+    if(!nud_literal(parser, parser->token)) return 0;
+    return next_sym(parser) != TT_ERROR;
+}
+/* @@@@@@@@@@ */
+#else
 /**
  * expr = or_expr
  */
@@ -1726,6 +1873,7 @@ static int parse_literal(Parser *parser) {
         return w_error("%u: expression expected", parser->line);
     return 1;
 }
+#endif
 
 /**
  * ```
