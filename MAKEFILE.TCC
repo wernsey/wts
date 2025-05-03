@@ -13,7 +13,7 @@ tc_path=c:\tc
 mdl=m
 
 # Remove this when ready:
-DEBUG=1
+#DEBUG=1
 
 cflags= -m$(mdl)
 lflags= /d
@@ -25,7 +25,7 @@ objects = wts.obj main.obj getopt.obj io.obj
 cflags= $(cflags) -N -y -v -Iinclude
 lflags= $(lflags) /s
 !else
-cflags= $(cflags) -DNDEBUG
+cflags= $(cflags) -DNDEBUG -Iinclude
 lflags= $(lflags) /x
 !endif
 

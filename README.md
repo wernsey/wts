@@ -69,6 +69,7 @@ file which will format the document when viewed in a browser.
   taught me how a mark-compact garbage collector works.
   * See also his [Jasic](https://github.com/munificent/jasic) BASIC
     interpreter in Java that partially inspired this one.
+  * He also taught me about Pratt parsing. See below.
 * <https://github.com/slviajero/tinybasic> - A small BASIC interpreter
   for embedded devices, based on the original [TinyBASIC][] from
   DrDobbs' Journal.
@@ -78,6 +79,23 @@ file which will format the document when viewed in a browser.
      The comments say it's from "C Power User's Guide" by Herbert Schildt, 1988.
      I found the book on [the Internet Archive](https://archive.org/details/cpowerusersguide00schi_0/mode/2up).
      The sourcecode is also [here](https://github.com/generalram/cpowerusers/blob/master/CHAP7.C)
+* Some resources on Pratt parsers:
+  * [Pratt Parsers: Expression Parsing Made Easy ](https://journal.stuffwithstuff.com/2011/03/19/pratt-parsers-expression-parsing-made-easy/) by Munificent
+  * He also talks about it in [chapter 17 of Crafting Interpreters](https://craftinginterpreters.com/compiling-expressions.html#a-pratt-parser)
+  * <https://dev.to/jrop/pratt-parsing> - has a lot of pseudo code and uses
+    the same terminology that Pratt used in his original paper.
+  * <https://langdev.stackexchange.com/a/3275> - very thorough explanation.
+    Would upvote if I was signed in
+  * [Demystifying Pratt Parsers](https://martin.janiczek.cz/2023/07/03/demystifying-pratt-parsers.html)
+    Example code in Elm, but nice diagrams
+  * [Simple but Powerful Pratt Parsing](https://matklad.github.io/2020/04/13/simple-but-powerful-pratt-parsing.html),
+    in Rust, but I wont hold that against it.
+  * [On Recursive Descent and Pratt Parsing](https://chidiwilliams.com/posts/on-recursive-descent-and-pratt-parsing)
+    also has a concise implementation
+  * [Top-Down operator precedence (Pratt) parsing](https://eli.thegreenplace.net/2010/01/02/top-down-operator-precedence-parsing)
+    on Eli Bendersky's blog
+  * The Fredrik Lundh article he cites is now here:
+    [Simple Top-Down Parsing in Python](https://11l-lang.org/archive/simple-top-down-parsing/)
 
 [weird-machines]: https://begriffs.com/posts/2018-11-15-c-portability.html
 [TinyBASIC]: https://en.wikipedia.org/wiki/Tiny_BASIC
