@@ -8,19 +8,14 @@ WTS - What The Script!?
  * # TODOs and Ideas
  *
  *  [x] 32-bit version
- *  [ ] Short-circuiting on the `AND` and `OR` operations...
- *      * `A AND B` should be equivalent to `A ? B : 0`
- *      * `A OR B` should be equivalent to `A ? A : B`
- *      * Arguments in favour of short circuiting:
- *        * It allows `IF x AND do_something_with(x)` to behave as you'd expect.
- *        * It would allow for useful syntax like `B = A or "default value"`
- *        * It's in line with what other programming languages do
- *      * Arguments against short circuiting:
- *        * The `OR` operation might need some new instruction to "unpop" the `A` on the stack
- *          (unless I can cleverly use the `I_DUP` instruction). The counter point is that we
- *          can get rid of the `I_AND` and `I_OR` instructions
- *        * Bytecode is less compact you might end up with more jumps
- *      * Implementing it should be easier once I've switched to a Pratt parser
+ *  [x] Short-circuiting on the `AND` and `OR` operations...
+ *      * `A AND B` is equivalent to `!A ? A : B`
+ *      * `A OR B` is equivalent to `A ? A : B`
+ *      * It allows `IF x AND do_something_with(x)` to behave as you'd expect.
+ *      * It would allow for useful syntax like `B = A or "default value"`
+ *      * It's in line with what other programming languages do
+ *      [ ] See the comment in `led_logicop`: If we have special variants
+ *          of the JZ and JNZ then we can have more efficient bytecode.
  *  [x] Replace the expression parser with a Pratt parser
  *      [x] My pratt parser still relies on some C99 features. It should be changed to work with C89
  *  [ ] I'm starting to regret making linefeeds significant.
@@ -323,8 +318,7 @@ typedef enum {
     I_SAVEBP, I_ENTER,
     I_CALL, I_CALLX, /* CALL for internal procs, CALLX for external procs */
     I_RET,
-    I_ADD, I_SUB, I_MUL, I_DIV, I_MOD, I_CAT,
-    I_AND, I_OR, I_NOT,
+    I_ADD, I_SUB, I_MUL, I_DIV, I_MOD, I_CAT, I_NOT,
     I_CMPEQ, I_CMPLT, I_CMPLE,
     I_DIM, I_DICT,  /* Creating arrays & dicts */
     I_ASET, I_AGET, /* Accessings arrays/dicts */
@@ -1632,10 +1626,21 @@ static int led_binop(Parser *parser, int token) {
 		case TT_NEQ: EMIT(parser, I_CMPEQ); EMIT(parser, I_NOT); break;
 		case '>':    EMIT(parser, I_CMPLE); EMIT(parser, I_NOT); break;
 		case TT_GE:  EMIT(parser, I_CMPLT); EMIT(parser, I_NOT); break;
-		case TT_AND: EMIT(parser, I_AND); break;
-		case TT_OR:  EMIT(parser, I_OR); break;
         default: w_error("shouldn't happen :("); return 0;
 	}
+    return 1;
+}
+
+static int led_logicop(Parser *parser, int token) {
+    w_ptr rsrv;
+    /* You could get rid of the DUP and CLR instructions if you
+    have a variant of the JZ or JNZ instructions that only pops
+    the stack if the branch is not taken */
+    EMIT(parser, I_DUP);
+    EMIT_RESERVE(parser, token == TT_AND ? I_JZ : I_JNZ, rsrv);
+    EMIT(parser, I_CLR);
+	if(!expression(parser, pr_prec(token))) return 0;
+    SET_OPERAND(parser, rsrv, parser->ncode);
     return 1;
 }
 
@@ -1677,8 +1682,6 @@ static int pr_prec(int t) {
 
 static pratt_t pr_led(int t) {
 	switch(t) {
-        case TT_OR:
-        case TT_AND:
         case '=':
         case '>':
         case '<':
@@ -1691,6 +1694,8 @@ static pratt_t pr_led(int t) {
         case '*':
         case '/':
         case TT_MOD: return led_binop;
+        case TT_OR:
+        case TT_AND: return led_logicop;
     }
     return NULL;
 }
@@ -2095,8 +2100,6 @@ static void dump_bytecode(const W_bytecode *bc) {
             case I_DIV :   w_printf("%-8s\n", "DIV"); break;
             case I_MOD :   w_printf("%-8s\n", "MOD"); break;
             case I_CAT :   w_printf("%-8s\n", "CAT"); break;
-            case I_AND :   w_printf("%-8s\n", "AND"); break;
-            case I_OR  :   w_printf("%-8s\n", "OR"); break;
             case I_NOT :   w_printf("%-8s\n", "NOT"); break;
             case I_CMPEQ : w_printf("%-8s\n", "CMPEQ"); break;
             case I_CMPLT : w_printf("%-8s\n", "CMPLT"); break;
@@ -3459,8 +3462,6 @@ static int run(W_runtime *rt, w_ptr pc) {
             case I_MUL :
             case I_DIV :
             case I_MOD :
-            case I_AND :
-            case I_OR :
             {
                 w_int a, b, c;
                 assert(rt->sp >= 2);
@@ -3484,8 +3485,6 @@ static int run(W_runtime *rt, w_ptr pc) {
                             return w_error("%u: mod by zero", find_line(rt, pc));
                         c = a % b;
                         break;
-                    case I_AND : c = a && b; break;
-                    case I_OR : c = a || b; break;
                     default: c = 0; break;
                 }
                 stack[rt->sp].type = WV_NUM;
