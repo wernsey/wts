@@ -7,19 +7,13 @@ WTS - What The Script!?
 /**
  * # TODOs and Ideas
  *
- *  [x] 32-bit version
  *  [x] Short-circuiting on the `AND` and `OR` operations...
  *      * `A AND B` is equivalent to `!A ? A : B`
  *      * `A OR B` is equivalent to `A ? A : B`
- *      * It allows `IF x AND do_something_with(x)` to behave as you'd expect.
- *      * It would allow for useful syntax like `B = A or "default value"`
- *      * It's in line with what other programming languages do
- *      [ ] See the comment in `led_logicop`: If we have special variants
- *          of the JZ and JNZ then we can have more efficient bytecode.
+ *      [x] If we have special variants of the JZ and JNZ then we can have more efficient bytecode.
  *  [x] Replace the expression parser with a Pratt parser
- *      [x] My pratt parser still relies on some C99 features. It should be changed to work with C89
  *  [ ] I'm starting to regret making linefeeds significant.
- *      * I should consider using semi-colons instead.
+ *      * I've experimented in a seprate branch with a more Lua-like syntax
  *  [ ] Need some other C API functions to manipulate arrays and dicts.
  *      * I think the best way would be to get the array/dict to the top of the stack,
  *        retrieve it as a `W_value` pointer, and then manipulate it from there.
@@ -314,7 +308,7 @@ typedef enum {
     I_PUSHG, I_POPG, /* Push/Pop global variables */
     I_PUSHB, I_POPB, /* Push/Pop proc args (relative to bp) */
     I_PUSHL, I_POPL, /* Push/Pop proc locals (relative to fp) */
-    I_JMP, I_JZ, I_JNZ,
+    I_JMP, I_JZ, I_JNZ, I_JZK, I_JNZK,
     I_SAVEBP, I_ENTER,
     I_CALL, I_CALLX, /* CALL for internal procs, CALLX for external procs */
     I_RET,
@@ -1633,13 +1627,8 @@ static int led_binop(Parser *parser, int token) {
 
 static int led_logicop(Parser *parser, int token) {
     w_ptr rsrv;
-    /* You could get rid of the DUP and CLR instructions if you
-    have a variant of the JZ or JNZ instructions that only pops
-    the stack if the branch is not taken */
-    EMIT(parser, I_DUP);
-    EMIT_RESERVE(parser, token == TT_AND ? I_JZ : I_JNZ, rsrv);
-    EMIT(parser, I_CLR);
-	if(!expression(parser, pr_prec(token))) return 0;
+    EMIT_RESERVE(parser, token == TT_AND ? I_JZK : I_JNZK, rsrv);
+    if(!expression(parser, pr_prec(token))) return 0;
     SET_OPERAND(parser, rsrv, parser->ncode);
     return 1;
 }
@@ -2063,15 +2052,21 @@ static void dump_bytecode(const W_bytecode *bc) {
             case I_POPB  : w_printf("%-8s %-4d ; arg[%d]\n", "POPB", operand, operand); break;
             case I_PUSHL  : w_printf("%-8s %-4d ; local[%d]\n", "PUSHL", operand, operand); break;
             case I_POPL  : w_printf("%-8s %-4d ; local[%d]\n", "POPL", operand, operand); break;
+            case I_RET : w_printf("RET\n"); break;
             case I_JMP  :
                 w_printf("%-8s %04X\n", "JMP", operand);
                 break;
-            case I_RET : w_printf("RET\n"); break;
             case I_JZ  :
                 w_printf("%-8s %04X\n", "JZ", operand);
                 break;
             case I_JNZ  :
                 w_printf("%-8s %04X\n", "JNZ", operand);
+                break;
+            case I_JZK  :
+                w_printf("%-8s %04X\n", "JZK", operand);
+                break;
+            case I_JNZK  :
+                w_printf("%-8s %04X\n", "JNZK", operand);
                 break;
             case I_SAVEBP  : w_printf("%-8s %04X\n", "SAVEBP", operand); break;
             case I_ENTER  :
@@ -3374,16 +3369,32 @@ static int run(W_runtime *rt, w_ptr pc) {
 
             case I_JZ :
                 assert(rt->sp > 0);
-                rt->sp--;
-                if(!w_as_number(rt, &stack[rt->sp]))
+                if(!w_as_number(rt, &stack[--rt->sp]))
                     pc = operand;
                 break;
 
             case I_JNZ :
                 assert(rt->sp > 0);
-                rt->sp--;
-                if(w_as_number(rt, &stack[rt->sp]))
+                if(w_as_number(rt, &stack[--rt->sp]))
                     pc = operand;
+                break;
+
+            /* JZK and JNZK _Keeps_ the value on the stack if the branch
+             is taken. Used for short circuiting AND and OR operations */
+            case I_JZK :
+                assert(rt->sp > 0);
+                if(!w_as_number(rt, &stack[rt->sp-1]))
+                    pc = operand;
+                else
+                    rt->sp--;
+                break;
+
+            case I_JNZK :
+                assert(rt->sp > 0);
+                if(w_as_number(rt, &stack[rt->sp-1]))
+                    pc = operand;
+                else
+                    rt->sp--;
                 break;
 
             case I_SAVEBP:
