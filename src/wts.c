@@ -552,6 +552,7 @@ The address of the operand is stored in `addrvar` */
 static w_ptr get_global(Parser *parser, const char *name) {
     w_ptr varptr = parser->vars;
     W_variable_meta *var;
+    size_t len;
     while(varptr) {
         const char *vname;
         var = REAL_ADDR(parser->meta, varptr);
@@ -564,7 +565,9 @@ static w_ptr get_global(Parser *parser, const char *name) {
     varptr = const_alloc(parser, sizeof(struct W_variable_meta));
     if(!varptr) return 0;
     var = REAL_ADDR(parser->meta, varptr);
-    var->name = intern_string(parser, name, w_strlen(name));
+    len = w_strlen(name);
+    assert(len < W_STR_SIZE);
+    var->name = intern_string(parser, name, (unsigned char)len);
     if(var->name == EMIT_ERROR) return EMIT_ERROR;
 
     parser->nvars++;
@@ -848,7 +851,8 @@ static int parse_program(Parser *parser) {
             W_proc *proc;
             EMIT_RESERVE(parser, I_JMP, end);
             if(!expect(parser, TT_ID)) return 0;
-            name = intern_string(parser, parser->lexeme, parser->len);
+            assert(parser->len < W_STR_SIZE);
+            name = intern_string(parser, parser->lexeme, (unsigned char)parser->len);
             if(name == EMIT_ERROR) return 0;
             proc_ptr = get_proc(parser, name);
             if(proc_ptr) {
@@ -1024,7 +1028,9 @@ static int parse_stmt(Parser *parser) {
             w_uint nargs = 0;
             w_op_t opcode = I_CALL;
             W_proc *proc;
-            w_ptr proc_ptr, name = intern_string(parser, parser->lexeme, parser->len);
+            w_ptr proc_ptr, name;
+            assert(parser->len < W_STR_SIZE);
+            name = intern_string(parser, parser->lexeme, (unsigned char)parser->len);
             if(name == EMIT_ERROR) return 0;
             if(!peek(parser, TT_NEWLINE) && !peek(parser, TT_EOF)) {
                 /* You don't need parens around the args in
@@ -1416,13 +1422,15 @@ static int nud_literal(Parser *parser, int token) {
         w_int value = w_atoi(parser->lexeme);
         EMIT_OPR(parser, I_PUSHN, value);
     } else if(token == TT_STR) {
-        a = intern_string(parser, parser->lexeme, parser->len);
+        assert(parser->len < W_STR_SIZE);
+        a = intern_string(parser, parser->lexeme, (unsigned char)parser->len);
         if(a == EMIT_ERROR) return 0;
         EMIT_PTR(parser, I_PUSHS, a);
     } else if(token == '@') {
         if(!accept(parser, TT_ID))
             return w_error("%u: Identifier expected after @", parser->line);
-        a = intern_string(parser, parser->lexeme, parser->len);
+        assert(parser->len < W_STR_SIZE);
+        a = intern_string(parser, parser->lexeme, (unsigned char)parser->len);
         if(a == EMIT_ERROR) return 0;
         EMIT_PTR(parser, I_PUSHS, a);
     } else
@@ -1474,7 +1482,8 @@ static int nud_id(Parser *parser, int token) {
         w_op_t opcode = I_CALL;
         w_ptr proc_ptr;
         W_proc *proc;
-        name = intern_string(parser, parser->lexeme, parser->len);
+        assert(parser->len < W_STR_SIZE);
+        name = intern_string(parser, parser->lexeme, (unsigned char)parser->len);
         if(name == EMIT_ERROR) return 0;
         if(!accept(parser, '(')) return 0;
         if(!accept(parser, ')')) {
@@ -1588,7 +1597,8 @@ static int nud_dict(Parser *parser, int token) {
                 w_int value = w_atoi(parser->lexeme);
                 EMIT_OPR(parser, I_PUSHN, value);
             } else if(accept(parser, TT_STR)) {
-                w_ptr a = intern_string(parser, parser->lexeme, parser->len);
+                assert(parser->len < W_STR_SIZE);
+                w_ptr a = intern_string(parser, parser->lexeme, (unsigned char)parser->len);
                 if(a == EMIT_ERROR) return 0;
                 EMIT_PTR(parser, I_PUSHS, a);
             } else
@@ -2956,7 +2966,7 @@ static HeapCons *dict_put_val(W_runtime *rt, W_value *dictv, W_value *keyv, W_va
     if(val->type == WV_CSTR) {
         const char *cstr = REAL_ADDR(rt->meta, val->v.sp);
         size_t len = w_strlen(cstr);
-        w_ptr ptr = rt_alloc(rt, HO_STRING, len + 1);
+        w_ptr ptr = rt_alloc(rt, HO_STRING, (w_uint)(len + 1));
         if(!ptr) return NULL;
         val->v.sp = ptr;
         val->type = WV_DSTR;
@@ -2977,7 +2987,7 @@ static HeapCons *dict_put_val(W_runtime *rt, W_value *dictv, W_value *keyv, W_va
 
         if(keyv->type != WV_DSTR) {
             size_t len = w_strlen(key);
-            w_ptr ptr = rt_alloc(rt, HO_STRING, len + 1);
+            w_ptr ptr = rt_alloc(rt, HO_STRING, (w_uint)(len + 1));
             if(!ptr) return NULL;
             keyv->v.sp = ptr;
             keyv->type = WV_DSTR;
@@ -3202,8 +3212,8 @@ static int str_cat(W_runtime *rt, W_value *p, W_value *q, W_value *out) {
     alen = w_strlen(a);
     blen = w_strlen(b);
     len = alen + blen;
-
-    out->v.sp = rt_alloc(rt, HO_STRING, len + 1);
+    if(len >= WTS_UINT_MAX) return w_error("result of concatenation too long");
+    out->v.sp = rt_alloc(rt, HO_STRING, (w_uint)len + 1);
     if(!out->v.sp) return 0;
     out->type = WV_DSTR;
     c = CHAR_PTR(out->v.sp);
@@ -3582,7 +3592,8 @@ static int run(W_runtime *rt, w_ptr pc) {
                     if(val->type == WV_CSTR) {
                         const char *cstr = REAL_ADDR(rt->meta, val->v.sp);
                         size_t len = w_strlen(cstr);
-                        w_ptr ptr = rt_alloc(rt, HO_STRING, len + 1);
+                        assert(len < WTS_UINT_MAX);
+                        w_ptr ptr = rt_alloc(rt, HO_STRING, (w_uint)len + 1);
                         if(!ptr) return 0;
                         val->v.sp = ptr;
                         val->type = WV_DSTR;
@@ -3851,14 +3862,14 @@ W_value *w_push(W_runtime *rt) {
 }
 
 W_value *w_push_string(W_runtime *rt, const char *str) {
-    unsigned int len = w_strlen(str);
+    size_t len = w_strlen(str);
     W_value *var = w_push(rt);
     if(!var)
         return NULL;
-    var->v.sp = rt_alloc(rt, HO_STRING, len + 1);
+    var->v.sp = rt_alloc(rt, HO_STRING, (w_uint)(len + 1));
     if(!var->v.sp)
         return NULL;
-    w_memcpy(CHAR_PTR(var->v.sp), str, len + 1);
+    w_memcpy(CHAR_PTR(var->v.sp), str, (w_uint)(len + 1));
     var->type = WV_DSTR;
     return var;
 }
@@ -3910,7 +3921,8 @@ int w_call(W_runtime *rt, const char *sub, const char *argspec, ...) {
             char *out;
             const char *s = va_arg(ap, const char *);
             size_t len = w_strlen(s);
-            var->v.sp = rt_alloc(rt, HO_STRING, len + 1);
+            if (len > WTS_UINT_MAX) return 
+            var->v.sp = rt_alloc(rt, HO_STRING, (w_uint)len + 1);
             if(!var->v.sp) {
                 ready = 0;
                 break;
@@ -4031,9 +4043,9 @@ int w_show_variables(W_runtime *rt) {
 
 int w_set_variable(W_runtime *rt, const char *name) {
     char *buf;
-    unsigned int len = w_strlen(name);
+    size_t len = w_strlen(name);
     rt->stack[rt->sp].type = WV_DSTR;
-    rt->stack[rt->sp].v.sp = rt_alloc(rt, HO_STRING, len + 1);
+    rt->stack[rt->sp].v.sp = rt_alloc(rt, HO_STRING, (w_uint)(len + 1));
     if(!rt->stack[rt->sp].v.sp)
         return 0;
     buf = CHAR_PTR(rt->stack[rt->sp].v.sp);
@@ -4052,9 +4064,9 @@ int w_set_variable_stringl(W_runtime *rt, const char *name, const char *str, uns
     char *buf;
     if(rt->sp >= MAX_STACK - 1)
         return 0;
-
+    if (len >= WTS_UINT_MAX) return 0;
     rt->stack[rt->sp].type = WV_DSTR;
-    rt->stack[rt->sp].v.sp = rt_alloc(rt, HO_STRING, len + 1);
+    rt->stack[rt->sp].v.sp = rt_alloc(rt, HO_STRING, (w_uint)(len + 1));
     if(!rt->stack[rt->sp].v.sp)
         return 0;
     buf = CHAR_PTR(rt->stack[rt->sp].v.sp);
@@ -4065,7 +4077,7 @@ int w_set_variable_stringl(W_runtime *rt, const char *name, const char *str, uns
 }
 
 int w_set_variable_string(W_runtime *rt, const char *name, const char *str) {
-    return w_set_variable_stringl(rt, name, str, w_strlen(str));
+    return w_set_variable_stringl(rt, name, str, (unsigned int)w_strlen(str));
 }
 
 int w_set_variable_number(W_runtime *rt, const char *name, w_int num) {
@@ -4244,7 +4256,7 @@ int w_return_stringl(W_runtime *rt, const char *str, unsigned int len) {
 }
 
 int w_return_string(W_runtime *rt, const char *str) {
-    return w_return_stringl(rt, str, w_strlen(str));
+    return w_return_stringl(rt, str, (unsigned int)w_strlen(str));
 }
 
 int w_add_function(const char *name, W_function fun) {
@@ -4370,7 +4382,7 @@ static int bif_input(W_runtime *rt, int argc, W_value *argv) {
     while(len && strchr("\r\n", buffer1[len-1]))
         buffer1[--len] = '\0';
 
-    return w_return_stringl(rt, buffer1, len);
+    return w_return_stringl(rt, buffer1, (unsigned int)len);
 }
 #endif
 
@@ -4567,7 +4579,7 @@ static int bif_chr(W_runtime *rt, int argc, W_value *argv) {
     char s[2] = {0,0};
     if(argc < 1)
         return w_return_string(rt, "");
-    s[0] = w_as_number(rt, &argv[0]);
+    s[0] = (char)w_as_number(rt, &argv[0]);
     return w_return_string(rt, s);
 }
 
@@ -4620,7 +4632,7 @@ static int bif_len(W_runtime *rt, int argc, W_value *argv) {
         return w_return_number(rt, dic->fill);
     } else {
         s = w_as_string_cvrt(rt, &argv[0]);
-        return w_return_number(rt, w_strlen(s));
+        return w_return_number(rt, (w_int)w_strlen(s));
     }
 }
 
@@ -4636,7 +4648,7 @@ static int bif_ucase(W_runtime *rt, int argc, W_value *argv) {
         return w_error("%u: UCASE() expects a string", w_current_line(rt));
     s = w_as_string_cvrt(rt, &argv[0]);
     len = w_strlen(s);
-    dest = w_return_alloc(rt, len);
+    dest = w_return_alloc(rt, (unsigned int)len);
     if(!dest)
         return 0;
     for(;s[0]; s++, dest++)
@@ -4656,7 +4668,7 @@ static int bif_lcase(W_runtime *rt, int argc, W_value *argv) {
         return w_error("%u: UCASE() expects a string", w_current_line(rt));
     s = w_as_string_cvrt(rt, &argv[0]);
     len = w_strlen(s);
-    dest = w_return_alloc(rt, len);
+    dest = w_return_alloc(rt, (unsigned int)len);
     if(!dest)
         return 0;
     for(;s[0]; s++, dest++)
@@ -4723,7 +4735,7 @@ static int bif_mid(W_runtime *rt, int argc, W_value *argv) {
     if(m >= (w_int)len)
         return w_return_string(rt, "");
     len -= m;
-    if(n > (w_int)len) n = len;
+    if(n > (w_int)len) n = (w_int)len;
     return w_return_stringl(rt, s + m, n);
 }
 
@@ -4740,7 +4752,8 @@ static int bif_trim(W_runtime *rt, int argc, W_value *argv) {
     while(s[0] && w_isspace(s[0])) s++;
     len = w_strlen(s);
     while(len > 0 && w_isspace(s[len - 1])) len--;
-    return w_return_stringl(rt, s, len);
+    assert(len < WTS_UINT_MAX);
+    return w_return_stringl(rt, s, (w_uint)len);
 }
 
 /**
@@ -4755,7 +4768,7 @@ static int bif_instr(W_runtime *rt, int argc, W_value *argv) {
     f = w_as_string_cvrt(rt, &argv[1]);
     f = w_strstr(s, f);
     if(f)
-        return w_return_number(rt, (f - s) + 1);
+        return w_return_number(rt, (w_int)((f - s) + 1));
     return w_return_number(rt, 0);
 }
 

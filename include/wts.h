@@ -83,6 +83,7 @@ typedef signed short    w_int;
 typedef unsigned short  w_uint;
 typedef unsigned short  w_ptr;
 #endif
+#define WTS_UINT_MAX    ((w_uint)(~0))
 
 typedef enum {WV_NUM, WV_DSTR, WV_CSTR, WV_ARR, WV_DICT, WV_CONS, WV_PTR} W_type;
 

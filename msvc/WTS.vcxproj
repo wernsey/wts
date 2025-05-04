@@ -19,15 +19,15 @@
     </ProjectConfiguration>
   </ItemGroup>
   <ItemGroup>
-    <ClCompile Include="..\getopt.c" />
-    <ClCompile Include="..\io.c" />
-    <ClCompile Include="..\main.c" />
-    <ClCompile Include="..\wts.c" />
+    <ClCompile Include="..\src\getopt.c" />
+    <ClCompile Include="..\src\io.c" />
+    <ClCompile Include="..\src\main.c" />
+    <ClCompile Include="..\src\wts.c" />
   </ItemGroup>
   <ItemGroup>
-    <ClInclude Include="..\getopt.h" />
-    <ClInclude Include="..\seqio.h" />
-    <ClInclude Include="..\wts.h" />
+    <ClInclude Include="..\include\getopt.h" />
+    <ClInclude Include="..\include\seqio.h" />
+    <ClInclude Include="..\include\wts.h" />
   </ItemGroup>
   <PropertyGroup Label="Globals">
     <VCProjectVersion>16.0</VCProjectVersion>
@@ -127,6 +127,7 @@
       <SDLCheck>true</SDLCheck>
       <PreprocessorDefinitions>_DEBUG;_CONSOLE;%(PreprocessorDefinitions)</PreprocessorDefinitions>
       <ConformanceMode>true</ConformanceMode>
+      <AdditionalIncludeDirectories>..\include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
     </ClCompile>
     <Link>
       <SubSystem>Console</SubSystem>

@@ -306,7 +306,7 @@ static int _s_set_error(SeqIO *S, const char *msg) {
         len = SEQIO_MAXLEN - 1;
     memcpy(S->buffer, msg, len);
     S->buffer[len] = '\0';
-    S->pos = len;
+    S->pos = (unsigned int)len;
     S->error = 1;
     return 0;
 }

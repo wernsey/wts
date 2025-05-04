@@ -115,7 +115,7 @@ int main(int argc, char *argv[]) {
 #define MAX_CHK_VARS 8
     struct {char *var; enum {SET, GET} op; } chkvars[MAX_CHK_VARS];
     int nchkvars = 0;
-    unsigned int seed = time(NULL);
+    unsigned int seed = (unsigned int)time(NULL);
 
     while ((c = getopt(argc, argv, "b:c:DEiuvIC:s:r:hRY:S:M:m:t")) != -1) {
         switch (c) {
@@ -154,6 +154,7 @@ int main(int argc, char *argv[]) {
                 printf("sizeof(w_int)  = %u\n", (unsigned int)sizeof(w_int));
                 printf("sizeof(w_uint) = %u\n", (unsigned int)sizeof(w_uint));
                 printf("sizeof(w_ptr)  = %u\n", (unsigned int)sizeof(w_ptr));
+                printf("WTS_UINT_MAX   = %X\n", WTS_UINT_MAX);
                 return 0;
             case 'h': usage(argv[0], stdout, 1); return 0;
             case '?':
@@ -223,7 +224,7 @@ int main(int argc, char *argv[]) {
 
 	if(load_ram_file) {
 		FILE *f = fopen(load_ram_file, "rb");
-		w_ptr size;
+		long size;
 		unsigned char *readbuf;
 		if(!f) {
 			w_error("unable to open %s for input", load_ram_file);
@@ -237,7 +238,7 @@ int main(int argc, char *argv[]) {
             w_error("unable to load RAM from %s", load_ram_file);
 			return 1;
         }
-		w_set_ram(&runtime, readbuf, size);
+		w_set_ram(&runtime, readbuf, (w_ptr)size);
 		free(readbuf);
 		fclose(f);
 		if(verbose) printf("RAM loaded from %s\n", load_ram_file);
