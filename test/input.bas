@@ -1,2 +1,2 @@
-x = input(":> ")
-print("X is '", x, "'")
+x = input(":> ");
+print("X is '", x, "'");

@@ -1,46 +1,44 @@
-x = "foo"&"bar"
-x = ""
+x = "foo"&"bar";
+x = "";
 
-n = "na" & "me"
+n = "na" & "me";
 
-A = {}
+A = {};
 
-A[n] = "dummy"
-A["xxx"] = n
-A[200] = 1234
-A[n] = "mickey"
-A["surname"] = "mouse"
-A["foo"] = "bar"
+A[n] = "dummy";
+A["xxx"] = n;
+A[200] = 1234;
+A[n] = "mickey";
+A["surname"] = "mouse";
+A["foo"] = "bar";
 
-n = "name"
+n = "name";
 #GC
 
-print A["xxx"], A[n],  A["surname"], A[200]
+print A["xxx"], A[n],  A["surname"], A[200];
 
-print "iterating:"
+print "iterating:";
 
 for key in A
-    print key & " => " & A[key]
-next
+    print key & " => " & A[key];
 
-B = {}
+B = {};
 for i = 1 to 20
-    B["key"&i] = "value " & i
-next
+    B["key"&i] = "value " & i;
 
-print "iterating, part 2:"
+print "iterating, part 2:";
 for key in B
-    print key & " => " & B[key]
-next
+    print key & " => " & B[key];
 
-PRINT "B is ", B
+PRINT "B is ", B;
 
-PRINT "Looping with CONTINUE and BREAK:"
-A = { "one":1, "two":2, "three":3, "four":4, "five":5, "six":6 }
+PRINT "Looping with CONTINUE and BREAK:";
+A = { "one":1, "two":2, "three":3, "four":4, "five":5, "six":6 };
 FOR K IN A
-    if k = "five" then continue
-    PRINT K, A[K]
+begin
+    if k = "five" then continue;
+    PRINT K, A[K];
     if k = "six" then break
-NEXT
+end;
 
-print "fin."
+print "fin.";

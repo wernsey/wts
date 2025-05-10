@@ -1,16 +1,15 @@
 # ./wts -Cfoo -Cbar -Cfoo test/call.bas
 
 proc foo(a, b, c)
-    print "foo: initially:", a, ",", b, "and", c
-    # bar(a*2,b*2,(c+1)*2)
-    call(@bar, a*2,b*2,(c+1)*2)
+begin
+    print "foo: initially:", a, ",", b, "and", c;
+    # bar(a*2,b*2,(c+1)*2);
+    call(@bar, a*2,b*2,(c+1)*2);
     print "foo: afterwards:", a, ",", b, "and", c
-end
+end;
 
-proc bar(a, b, c)
-    print "bar: ", a, ",", b, "and", c
-end
+proc bar(a, b, c) print "bar: ", a, ",", b, "and", c;
 
-call(@foo, 1,2,3)
+call(@foo, 1,2,3);
 
-print "nothing to see here"
+print "nothing to see here";

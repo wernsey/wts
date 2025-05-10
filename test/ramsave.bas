@@ -13,21 +13,21 @@
 #
 # If it's broken, check whether W_PRESERVE_RAM is set to 1
 
-PRINT "Initialising variables"
-A = ["Hello", "World", "Hello " & "World", 101, 201, 301, 401, 501, [11, 12, 13, 14], 701]
-B = {"foo": 10, "bar": "Some String", "baz": 30, "fred": {"quux": 1000, "xyzzy": 2000}}
-C = "Hello World"
-D = 1234
-E = C
+PRINT "Initialising variables";
+A = ["Hello", "World", "Hello " & "World", 101, 201, 301, 401, 501, [11, 12, 13, 14], 701];
+B = {"foo": 10, "bar": "Some String", "baz": 30, "fred": {"quux": 1000, "xyzzy": 2000}};
+C = "Hello World";
+D = 1234;
+E = C;
 
-PRINT "A:"
-FOR I IN A PRINT I, "=>", A[I]
+PRINT "A:";
+FOR I IN A PRINT I, "=>", A[I];
 
-PRINT "B:"
-FOR I IN B PRINT I, "=>", B[I]
+PRINT "B:";
+FOR I IN B PRINT I, "=>", B[I];
 
-PRINT "C:", C
-PRINT "D:", D
-PRINT "E:", E
+PRINT "C:", C;
+PRINT "D:", D;
+PRINT "E:", E;
 
-PRINT "DONE"
+PRINT "DONE";

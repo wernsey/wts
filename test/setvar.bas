@@ -6,28 +6,28 @@
 # or
 # $ ./wts -r foo -r bar -r baz test/setvar.bas
 
-print "foo = ", foo
-print "bar = ", bar
-print "baz = ", baz
-print "fred = ", fred
+print "foo = ", foo;
+print "bar = ", bar;
+print "baz = ", baz;
+print "fred = ", fred;
 
-vara = 1306
-varb = ''
+vara = 1306;
+varb = '';
 
 # `@vara` is syntactic sugar for saying `"VARA"`
 # Using it with the `VSET` and `VGET` functions
 # gives you something akin to pointer symantics.
 
-variable = @vara
-print 'VGET: ', variable, ' = ', vget(variable)
-variable = @varb
-print 'VGET: ', variable, ' = ', vget(variable)
+variable = @vara;
+print 'VGET: ', variable, ' = ', vget(variable);
+variable = @varb;
+print 'VGET: ', variable, ' = ', vget(variable);
 
-VSET(@vara, 'a string')
-VSET(@varb, 503)
+VSET(@vara, 'a string');
+VSET(@varb, 503);
 
-print 'VSET: vara: ', vara
-print 'VSET: varb: ', varb
+print 'VSET: vara: ', vara;
+print 'VSET: varb: ', varb;
 
-foo = "This is foo"
-bar = 12001
+foo = "This is foo";
+bar = 12001;

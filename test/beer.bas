@@ -1,17 +1,17 @@
 # Script to excercise the garbage collector.
 # https://en.wikipedia.org/wiki/99_Bottles_of_Beer
 
-a = "some string"
+a = "some string";
 
-b = 99
+b = 99;
 
 do
-	print b & " bottles of beer on the wall. " & b & " bottles of beer. Take one down, pass it around, " & (b-1) & " bottles of beer on the wall"
+	print b & " bottles of beer on the wall. " & b & " bottles of beer. Take one down, pass it around, " & (b-1) & " bottles of beer on the wall";
 	#print a
 	b = b - 1
-loop until b = 1
+loop until b = 1;
 
-print "one bottle of beer on the wall. One bottle of beer. Take one down, pass it around, no more bottles of beer on the wall"
+print "one bottle of beer on the wall. One bottle of beer. Take one down, pass it around, no more bottles of beer on the wall";
 
-print "No more bottles of beer on the wall, no more bottles of beer."
-print "We've taken them down and passed them around; now we're drunk and passed out! "
+print "No more bottles of beer on the wall, no more bottles of beer.";
+print "We've taken them down and passed them around; now we're drunk and passed out! ";

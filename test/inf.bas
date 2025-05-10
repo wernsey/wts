@@ -3,5 +3,4 @@
 # ./wts -v -Y 1000 test/inf.bas
 
 WHILE 1 DO
-    PRINT "working"
-WEND
+    PRINT "working";
