@@ -1,141 +1,145 @@
 # This is a comment
 
 # Calling a built-in procedure
-PRINT("Hello World")
+PRINT("Hello World");
 
 # The parenthesis are optional if you call a procedure
 # at the statement level, so this is equivalent:
-PRINT "Hello World"
+PRINT "Hello World";
 
 # Just be careful: The parenthesis are required at
 # the expression level.
 
-PRINT "`IF` statements"
+PRINT "`IF` statements";
 
-A = input("Input a number:")
+A = input("Input a number:");
 
 # Regular form of the IF statement:
 If A = 1 THEN
-    PRINT "ONE"
-    PRINT "SEE ME"
-ELSEIF A = 2 THEN
+BEGIN
+    PRINT("ONE");
+    PRINT("SEE ME")
+END
+ELSE IF A = 2 THEN
     PRINT "TWO"
-ELSEIF A = 3 THEN
+ELSE IF A = 3 THEN
     PRINT "THREE"
 ELSE
-    PRINT "Something else.."
-END # Alternatively, `END IF`
+    PRINT "Something else..";
 
-# Shorter form `IF` statements:
-# If you follow the `THEN` with a statement, you don't need the `END IF`
-
-IF A = 4 then print "A is four"
+IF A = 4 then print "A is four";
 
 # You can use an `ELSE` in the shorter form...
-IF A = 5 then print "It is five" ELSE print "it is not five"
+IF A = 5 then print "It is five" ELSE print "it is not five";
 
-# ... but `ELSEIF` is not valid in the shorter form.
-
-PRINT "`WHILE..WEND` loop:"
-A = 1
-WHILE A < 5 DO
-    PRINT "A is", A
+PRINT "`WHILE..WEND` loop:";
+A = 1;
+WHILE A < 5 DO BEGIN
+    PRINT("A is", A);
     A = A + 1
-WEND
+END;
 
-PRINT "`DO..LOOP...` loop:"
-A = 0
+PRINT "`DO..LOOP...` loop:";
+A = 0;
 DO
-    PRINT "A is ", A
-    A = A+1
-LOOP WHILE A < 5
+   PRINT "A is ", A;
+   A = A+1
+LOOP WHILE A < 5;
 
 DO
-    A = A-1
+    A = A-1;
     PRINT "A is ", A
-LOOP UNTIL A = 0
+LOOP UNTIL A = 0;
 
-PRINT "`BREAK` and `CONTINUE` statements:"
-A = 0
+PRINT "`BREAK` and `CONTINUE` statements:";
+A = 0;
 WHILE A <= 200 DO
-    A = A + 1
-    if A = 5 then break
-    if A = 2 then continue
-    PRINT "A is now", A
+BEGIN
+    A = A + 1;
+    if A = 5 then break;
+    if A = 2 then continue;
+    PRINT "A is now", A;
 
-    B = 0
+    B = 0;
     DO
-        B = B+1
-        IF B = 2 THEN continue
-        IF B = A THEN BREAK
+        B = B+1;
+        IF B = 2 THEN continue;
+        IF B = A THEN BREAK;
         PRINT "B is now", B
     LOOP UNTIL B > 100
+END;
 
-WEND
-
-PRINT "`FOR..TO` loop:"
+PRINT "`FOR..TO` loop:";
 FOR I = 2 TO 10 STEP 2
-    PRINT "I is", I
-NEXT
+    PRINT "I is", I;
 
-PRINT "`FOR..DOWNTO` loop:"
+PRINT "`FOR..DOWNTO` loop:";
 FOR I = 20 DOWNTO 8 STEP -4
-    PRINT "I is", I
-NEXT
+    PRINT "I is", I;
 
-PRINT "Simple form:"
-FOR I = 1 TO 5 PRINT "I is", I
+PRINT "Simple form:";
+FOR I = 1 TO 5 PRINT "I is", I;
 
-PRINT "`FOR..IN array` loop:"
-A = [23, 32, 12, 63, 58, 14, 87, 42, 36, 95]
+PRINT "`FOR..IN array` loop:";
+A = [23, 32, 12, 63, 58, 14, 87, 42, 36, 95];
 FOR I IN A
-    IF A[I] = 12 then continue
-    PRINT I, A[I]
+BEGIN
+    IF A[I] = 12 then continue;
+    PRINT I, A[I];
     IF A[I] = 58 then break
-NEXT
+END;
 
-PRINT "Simple form:"
-FOR I IN A PRINT A[I]
+PRINT "Simple form:";
+FOR I IN A PRINT A[I];
 
-PRINT "`FOR..IN dict` loop:"
-A = { "one":1, "two":2, "three":3, "four":4, "five":5, "six":6 }
+PRINT "`FOR..IN dict` loop:";
+A = { "one":1, "two":2, "three":3, "four":4, "five":5, "six":6 };
 FOR K IN A
-    #if k = "six" then continue
+BEGIN
+    #if k = "six" then continue;
     PRINT K, A[K]
     #if k = "five" then break
-NEXT
+END;
 
-PRINT "Simple form:"
-FOR K IN A PRINT K, A[K]
+PRINT "Simple form:";
+FOR K IN A PRINT K, A[K];
 
-PRINT "`SELECT` statement (type 'exit' to quit):"
+PRINT "`SELECT` statement (type 'exit' to quit):";
 DO
 SELECT INPUT()
-    CASE 1, 'a', "A"
-        PRINT "Option 1"
-    CASE 2, "b", "B"
+    CASE 1, 'a', "A":
+    begin
+        PRINT "Option 1";
+        PRINT "Another statement"
+    end
+    CASE 2, "b", "B":
         PRINT "Option 2"
-    CASE 3, "c", "C"
+    CASE 3, "c", "C":
         PRINT "Option 3"
-    CASE "foo"
+    CASE "foo":
         PRINT "bar"
-    CASE "bar"
+    CASE "bar":
         PRINT "foo"
-    CASE "exit"
+    CASE "exit":
         BREAK
-    CASE "nothing" # You don't actually need a body
-    DEFAULT
+    #CASE "nothing" # You don't actually need a body
+    DEFAULT:
         PRINT "Default option"
-END # Alternatively, `END SELECT`
-LOOP
+END
+LOOP;
 
 # Declaring a procedure:
 proc fac(X)
-    if x <= 1 then return 1
+begin
+    if x <= 1 then return 1;
     return X * fac(X-1)
-end proc
+end;
+
+# shorter version with one statement:
+proc sqr(X) return X*X;
 
 # Calling a procedure:
-print fac(6)
+print "fac(6) = ", fac(6);
+print "sqr(12) = ", sqr(12);
 
-PRINT "fin"
+PRINT "fin";

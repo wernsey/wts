@@ -12,8 +12,10 @@ WTS - What The Script!?
  *      * `A OR B` is equivalent to `A ? A : B`
  *      [x] If we have special variants of the JZ and JNZ then we can have more efficient bytecode.
  *  [x] Replace the expression parser with a Pratt parser
- *  [ ] I'm starting to regret making linefeeds significant.
- *      * I've experimented in a seprate branch with a more Lua-like syntax
+ *  [x] I'm starting to regret making linefeeds significant.
+ *      * I'm experimenting with making statements' handling of semicolons more like [PL/0](https://en.wikipedia.org/wiki/PL/0)'s
+ *      * The PL/0 syntax makes it tempting to implement a more C-like (or an Awk-like) syntax
+ *        by replacing `BEGIN` and `END` with `{` and `}`...
  *  [ ] Need some other C API functions to manipulate arrays and dicts.
  *      * I think the best way would be to get the array/dict to the top of the stack,
  *        retrieve it as a `W_value` pointer, and then manipulate it from there.
@@ -237,14 +239,14 @@ typedef struct W_meta_header {
 enum TokenType {
     TT_ERROR = -1,
     TT_EOF = 0,
-    TT_END, TT_NEWLINE,
+    TT_BEGIN, TT_END,
     TT_INT, TT_STR,
     TT_ID, TT_FUNCTION,
     TT_PROC, TT_RETURN, TT_LOCAL,
-    TT_IF, TT_THEN, TT_ELSE, TT_ELSEIF,
-    TT_WHILE, TT_DO, TT_WEND, TT_LOOP, TT_UNTIL,
+    TT_IF, TT_THEN, TT_ELSE,
+    TT_WHILE, TT_DO, TT_LOOP, TT_UNTIL,
     TT_BREAK, TT_CONTINUE,
-    TT_FOR, TT_TO, TT_DOWNTO, TT_STEP, TT_NEXT, TT_IN,
+    TT_FOR, TT_TO, TT_DOWNTO, TT_STEP, TT_IN,
     TT_SELECT, TT_CASE, TT_DEFAULT,
     TT_AND = 'A', TT_OR, TT_NOT,
     TT_MOD,
@@ -257,6 +259,7 @@ static struct Keyword {
 } keywords[] = {
     /* N.B. This list needs to stay sorted for the bsearch to work */
     {"AND", TT_AND},
+    {"BEGIN", TT_BEGIN},
     {"BREAK", TT_BREAK},
     {"CASE", TT_CASE},
     {"CONTINUE", TT_CONTINUE},
@@ -264,7 +267,6 @@ static struct Keyword {
     {"DO", TT_DO},
     {"DOWNTO", TT_DOWNTO},
     {"ELSE", TT_ELSE},
-    {"ELSEIF", TT_ELSEIF},
     {"END", TT_END},
     {"FOR", TT_FOR},
     {"IF", TT_IF},
@@ -272,7 +274,6 @@ static struct Keyword {
     {"LOCAL", TT_LOCAL},
     {"LOOP", TT_LOOP},
     {"MOD", TT_MOD},
-    {"NEXT", TT_NEXT},
     {"NOT", TT_NOT},
     {"OR", TT_OR},
     {"PROC", TT_PROC},
@@ -282,7 +283,6 @@ static struct Keyword {
     {"THEN", TT_THEN},
     {"TO", TT_TO},
     {"UNTIL", TT_UNTIL},
-    {"WEND", TT_WEND},
     {"WHILE", TT_WHILE},
     {NULL, 0}
 };
@@ -633,21 +633,21 @@ static int get_token(Parser *parser) {
     int c, k;
     w_uint i;
 
+restart:
     do {
         c = get_char(parser);
         if(!c) return TT_EOF;
-    } while(strchr(" \t\r", c));
+        if(c == '\n')
+            parser->line++;
+    } while(isspace(c));
 
-    if(c == '\n') {
-        parser->line++;
-        return TT_NEWLINE;
-    } else if(c == '#') {
+    if(c == '#') {
         do {
             c = get_char(parser);
         } while(c && c != '\n');
         if(!c) return TT_EOF;
         parser->line++;
-        return TT_NEWLINE;
+        goto restart;
     } else if(strchr(OPERATORS, c)) {
         if(c == '<') {
             k = get_char(parser);
@@ -782,8 +782,6 @@ static int expect(Parser *parser, unsigned char s) {
         w_error("%u: %c expected", parser->line, s);
     else if(s == TT_ID)
         w_error("%u: identifier expected", parser->line);
-    else if(s == TT_NEWLINE)
-        w_error("%u: newline expected", parser->line);
     else {
         int i;
         const char *kw = NULL;
@@ -801,26 +799,6 @@ static int expect(Parser *parser, unsigned char s) {
     return 0;
 }
 
-static int is_stmt(Parser *parser) {
-     switch(parser->token) {
-        case TT_ID:
-        case TT_FUNCTION:
-        case TT_RETURN:
-        case TT_IF:
-        case TT_SELECT:
-        case TT_WHILE:
-        case TT_DO:
-        case TT_FOR:
-        case TT_LOCAL:
-        case TT_CONTINUE:
-        case TT_BREAK:
-            return 1;
-    }
-    return 0;
-}
-
-static int parse_program(Parser *parser);
-static int parse_stmts(Parser *parser);
 static int parse_stmt(Parser *parser);
 static int parse_expr(Parser *parser);
 static int parse_literal(Parser *parser);
@@ -829,23 +807,18 @@ static int parse_literal(Parser *parser);
  * # Syntax
  *
  * ```
- * program = { {NL} ( stmts | proc ) } EOF
+ * program = { ( proc | stmt ) ';' } EOF
  *
- * proc = "proc" ID ['(' ID { ',' ID } ')'] NL
- *          stmts
- *        "end" ["proc"]
+ * proc = "proc" ID ['(' ID { ',' ID } ')'] stmt
  */
 
 static int parse_program(Parser *parser) {
 
     for(;;) {
 
-        while(accept(parser, TT_NEWLINE));
         if(accept(parser, TT_EOF))
             break;
-        else if(is_stmt(parser)) {
-            if(!parse_stmts(parser)) return 0;
-        } else if(accept(parser, TT_PROC)) {
+        else if(accept(parser, TT_PROC)) {
             w_ptr name, end, rsrv, proc_ptr;
             w_uint nargs = 0, nlocals, prev = 0;
             W_proc *proc;
@@ -897,20 +870,15 @@ static int parse_program(Parser *parser) {
             } else
                 proc->nargs = nargs;
 
-            EMIT_RESERVE(parser, I_ENTER, rsrv); /* TODO: Maybe PUSHFP and RSRV can be combined?  */
+            EMIT_RESERVE(parser, I_ENTER, rsrv);
 
-            if(!expect(parser, TT_NEWLINE)) return 0;
             parser->proc = proc;
-            if(!parse_stmts(parser)) return 0;
+            if(!parse_stmt(parser)) return 0;
             nlocals = parser->nautos - proc->nargs;
             parser->proc = NULL;
 
             parser->nautos = 0;
-            if(!expect(parser, TT_END)) return 0;
-            accept(parser, TT_PROC);
-            if(!peek(parser, TT_EOF)) {
-                if(!expect(parser, TT_NEWLINE)) return 0;
-            }
+
             EMIT_OPR(parser, I_PUSHN, 0);
             EMIT_OPR(parser, I_POPG, 0);
             EMIT(parser, I_RET);
@@ -919,24 +887,12 @@ static int parse_program(Parser *parser) {
             SET_OPERAND(parser, rsrv, nlocals);
 
         } else {
-            return w_error("%u: statement or procedure expected (%d)", parser->line, parser->token);
+            if(!parse_stmt(parser))
+                return 0;
         }
+        if(!expect(parser, ';')) return 0;
     }
     return 1;
-}
-
-/**
- * stmts = { {NL} stmt }
- */
-static int parse_stmts(Parser *parser) {
-    for(;;) {
-        while(accept(parser, TT_NEWLINE));
-        if(!is_stmt(parser))
-            return 1;
-        if(!parse_stmt(parser))
-            return 0;
-        if(!peek(parser, TT_EOF) && !expect(parser, TT_NEWLINE)) return 0;
-    }
 }
 
 static void start_loop(Parser *parser, w_uint type, destinations *breaks, destinations *continues) {
@@ -966,29 +922,18 @@ static void fix_breaks_and_continues(Parser *parser, w_ptr bdest, w_ptr cdest) {
  * stmt = ID [ "[" expr "]" ] "=" expr
  *      | FUNCTION [ ["("] args [")"] ]
  *      | "local" ID { "," ID }
+ *      | "begin" stmt { ";" stmt } "end"
  *      | "return" [expr]
  *      | "if" expr "then" stmt [ "else" stmt ]
- *      | "if" expr "then" NL stmts
- *        {"elseif" expr "then" NL stmts }
- *        [ "else" NL stmts ]
- *        "end" ["if"]
- *      | "select" expr NL
- *          { "case" literal {"," literal} NL stmts }
- *          { "default" NL stmts }
- *        "end" ["select"]
- *      | "while" expr "do" NL
- *          stmts
- *        "wend"
- *      | "do" NL
- *          stmts
+ *      | "select" expr
+ *          { "case" literal {"," literal} ":" stmt }
+ *          { "default" ":" stmt }
+ *        "end"
+ *      | "while" expr "do" stmt
+ *      | "do"
+ *          stmt { ";" stmt }
  *        "loop" [("until" | "while") expr]
- *      | "for" ID "=" expr ("to" | "downto") expr ["step" expr] NL
- *          stmts
- *        "next"
  *      | "for" ID "=" expr ("to" | "downto") expr ["step" expr] stmt
- *      | "for" ID "in" expr NL
- *          stmts
- *        "next"
  *      | "for" ID "in" expr stmt
  *      | "break"
  *      | "continue"
@@ -1032,7 +977,7 @@ static int parse_stmt(Parser *parser) {
             assert(parser->len < W_STR_SIZE);
             name = intern_string(parser, parser->lexeme, (unsigned char)parser->len);
             if(name == EMIT_ERROR) return 0;
-            if(!peek(parser, TT_NEWLINE) && !peek(parser, TT_EOF)) {
+            if(!peek(parser, ';') && !peek(parser, TT_END) && !peek(parser, TT_EOF)) {
                 /* You don't need parens around the args in
                 statement level function calls */
                 int has_parens = 0;
@@ -1082,7 +1027,7 @@ noargs_1:
     } else if(accept(parser, TT_FUNCTION)) {
         w_uint nargs = 0, fi = parser->last_fun;
 
-        if(!peek(parser, TT_NEWLINE) && !peek(parser, TT_EOF)) {
+        if(!peek(parser, ';') && !peek(parser, TT_END) && !peek(parser, TT_EOF)) {
             /* You don't need parens around the args in
             statement level function calls */
             int has_parens = 0;
@@ -1124,10 +1069,15 @@ noargs_2:
                 EMIT_PTR(parser, I_POPL, parser->nautos - 1 - parser->proc->nargs);
             }
         } while(accept(parser, ','));
+    } else if(accept(parser, TT_BEGIN)) {
+        do {
+            if(!parse_stmt(parser)) return 0;
+        } while(accept(parser, ';'));
+        expect(parser, TT_END);
     } else if(accept(parser, TT_RETURN)) {
         if(!parser->proc)
             return w_error("%u: can't RETURN from here", parser->line);
-        if(!peek(parser, TT_NEWLINE)) {
+        if(!peek(parser, ';') && !peek(parser, TT_END)) {
             if(!parse_expr(parser)) return 0;
         } else
             EMIT_OPR(parser, I_PUSHN, 0);
@@ -1136,68 +1086,26 @@ noargs_2:
         EMIT(parser, I_RET);
     } else if(accept(parser, TT_IF)) {
         if(!parse_expr(parser)) return 0;
-
         EMIT_RESERVE(parser, I_JZ, a);
 
         if(!expect(parser, TT_THEN)) return 0;
 
-        if(accept(parser, TT_NEWLINE)) {
-elseif:
-            if(!parse_stmts(parser)) return 0;
+        if(!parse_stmt(parser)) return 0;
 
-            if(accept(parser, TT_END)) {
+        if(accept(parser, TT_ELSE)) {
 
-                accept(parser, TT_IF);
-                SET_OPERAND(parser, a, parser->ncode);
-
-            } else if(accept(parser, TT_ELSEIF)) {
-
-                if(nends == MAX_CASES)
-                    return w_error("%u: Too many `ELSEIF`s (max %d)", parser->line, MAX_CASES);
-
-                EMIT_RESERVE(parser, I_JMP, ends[nends++]);
-                SET_OPERAND(parser, a, parser->ncode);
-                if(!parse_expr(parser)) return 0;
-                EMIT_RESERVE(parser, I_JZ, a);
-
-                if(!expect(parser, TT_THEN)) return 0;
-
-                if(!expect(parser, TT_NEWLINE)) return 0;
-                goto elseif;
-
-            } else if(accept(parser, TT_ELSE)) {
-
-                if(!expect(parser, TT_NEWLINE)) return 0;
-                EMIT_RESERVE(parser, I_JMP, a2);
-                SET_OPERAND(parser, a, parser->ncode);
-                if(!parse_stmts(parser)) return 0;
-                if(!expect(parser, TT_END)) return 0;
-                accept(parser, TT_IF);
-                SET_OPERAND(parser, a2, parser->ncode);
-
-            } else {
-                return w_error("%u: END IF expected", parser->line);
-            }
-
-            while(nends)
-                SET_OPERAND(parser, ends[--nends], parser->ncode);
+            EMIT_RESERVE(parser, I_JMP, a2);
+            SET_OPERAND(parser, a, parser->ncode);
+            if(!parse_stmt(parser)) return 0;
+            SET_OPERAND(parser, a2, parser->ncode);
 
         } else {
-            if(!parse_stmt(parser)) return 0;
-            if(accept(parser, TT_ELSE)) {
-                EMIT_RESERVE(parser, I_JMP, a2);
-                SET_OPERAND(parser, a, parser->ncode);
-                if(!parse_stmt(parser)) return 0;
-                SET_OPERAND(parser, a2, parser->ncode);
-            } else {
-                SET_OPERAND(parser, a, parser->ncode);
-            }
+            SET_OPERAND(parser, a, parser->ncode);
         }
 
     } else if(accept(parser, TT_SELECT)) {
         w_ptr clauses[MAX_CASES], nclauses;
         if(!parse_expr(parser)) return 0; /* (X) */
-        if(!expect(parser, TT_NEWLINE)) return 0;
         while(accept(parser, TT_CASE)) {
             if(nends == MAX_CASES)
                 return w_error("%u: Too many `CASE`s (max %d)", parser->line, MAX_CASES);
@@ -1218,20 +1126,20 @@ elseif:
             while(nclauses)
                 SET_OPERAND(parser, clauses[--nclauses], parser->ncode);
 
-            if(!expect(parser, TT_NEWLINE)) return 0;
+            if(!expect(parser, ':')) return 0;
+
             EMIT(parser, I_CLR); /* Clear the value pushed at (X) */
-            if(!parse_stmts(parser)) return 0;
+            if(!parse_stmt(parser)) return 0;
             EMIT_RESERVE(parser, I_JMP, ends[nends++]);
         }
         if(a != 0)
             SET_OPERAND(parser, a, parser->ncode);
         EMIT(parser, I_CLR); /* Clear the value pushed at (X) */
         if(accept(parser, TT_DEFAULT)) {
-            if(!expect(parser, TT_NEWLINE)) return 0;
-            if(!parse_stmts(parser)) return 0;
+            if(!expect(parser, ':')) return 0;
+            if(!parse_stmt(parser)) return 0;
         }
         if(!expect(parser, TT_END)) return 0;
-        accept(parser, TT_SELECT);
         while(nends)
             SET_OPERAND(parser, ends[--nends], parser->ncode);
 
@@ -1244,11 +1152,8 @@ elseif:
         EMIT_RESERVE(parser, I_JZ, a2);
 
         if(!expect(parser, TT_DO)) return 0;
-        if(!expect(parser, TT_NEWLINE)) return 0;
 
-        if(!parse_stmts(parser)) return 0;
-
-        if(!expect(parser, TT_WEND)) return 0;
+        if(!parse_stmt(parser)) return 0;
 
         EMIT_PTR(parser, I_JMP, a);
 
@@ -1261,7 +1166,10 @@ elseif:
         start_loop(parser, TT_DO, &breaks, & continues);
 
         a = parser->ncode;
-        if(!parse_stmts(parser)) return 0;
+
+        do {
+            if(!parse_stmt(parser)) return 0;
+        } while(accept(parser, ';'));
 
         if(!expect(parser,TT_LOOP)) return 0;
 
@@ -1326,12 +1234,7 @@ elseif:
             SET_OPERAND(parser, body1, parser->ncode);
             SET_OPERAND(parser, body2, parser->ncode);
 
-            if(accept(parser, TT_NEWLINE)) {
-                if(!parse_stmts(parser)) return 0;
-                if(!expect(parser, TT_NEXT))return 0;
-            } else {
-                if(!parse_stmt(parser)) return 0;
-            }
+            if(!parse_stmt(parser)) return 0;
             EMIT_PTR(parser, I_JMP, step);
 
             SET_OPERAND(parser, end, parser->ncode);
@@ -1346,12 +1249,8 @@ elseif:
             EMIT_PTR(parser, popop, a);
 
             body1 = parser->ncode;
-            if(accept(parser, TT_NEWLINE)) {
-                if(!parse_stmts(parser)) return 0;
-                if(!expect(parser, TT_NEXT))return 0;
-            } else {
-                if(!parse_stmt(parser)) return 0;
-            }
+
+            if(!parse_stmt(parser)) return 0;
 
             step = parser->ncode;
             EMIT(parser, I_DUP);
@@ -1409,7 +1308,7 @@ elseif:
  *
  * array = "[" expr { "," expr } "]"
  *
- * dictionary = "{" [ [NL] key ":" expr { "," [NL] key ":" expr} [","] ] "}"
+ * dictionary = "{" key ":" expr { "," key ":" expr} ] "}"
  *
  * key = INT | STRING
  */
@@ -1488,7 +1387,6 @@ static int nud_id(Parser *parser, int token) {
         if(!accept(parser, '(')) return 0;
         if(!accept(parser, ')')) {
             while(1) {
-                accept(parser, TT_NEWLINE);
                 if(!parse_expr(parser)) return 0;
                 nargs++;
                 if(nargs > 32) return w_error("%u: too many arguments", parser->line);
@@ -1567,8 +1465,6 @@ static int nud_array(Parser *parser, int token) {
     parser->ncode += sizeof(w_ptr);
     if(!accept(parser, ']')) {
         do {
-            accept(parser, TT_NEWLINE); /* newlines after the comma are accepted */
-            if(peek(parser, ']')) break; /* comma before the closing brace: `,]` */
             EMIT(parser, I_DUP);
             EMIT_OPR(parser, I_PUSHN, ++elems);
             if(!parse_expr(parser)) return 0;
@@ -1590,8 +1486,6 @@ static int nud_dict(Parser *parser, int token) {
     parser->ncode += sizeof(w_ptr);
     if(!accept(parser, '}')) {
         do {
-            accept(parser, TT_NEWLINE); /* newlines after the comma are accepted */
-            if(peek(parser, '}')) break; /* comma before the closing brace: `,}` */
             EMIT(parser, I_DUP);
             if(accept(parser, TT_INT)) {
                 w_int value = w_atoi(parser->lexeme);
@@ -3921,7 +3815,7 @@ int w_call(W_runtime *rt, const char *sub, const char *argspec, ...) {
             char *out;
             const char *s = va_arg(ap, const char *);
             size_t len = w_strlen(s);
-            if (len > WTS_UINT_MAX) return 
+            if (len > WTS_UINT_MAX) return
             var->v.sp = rt_alloc(rt, HO_STRING, (w_uint)len + 1);
             if(!var->v.sp) {
                 ready = 0;
