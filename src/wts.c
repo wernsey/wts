@@ -26,6 +26,7 @@ WTS - What The Script!?
  *         but the declarations are all over **wts.h**
  *     [ ] I really should use my own **d.awk** script instead of Markdeep
  *  * Ideas for more built-in functions:
+ *      * A `TYPEOF(x)` function that returns "string", "int", "array" or "dict"
  *      * `JOIN(array)` that returns a string of the array elements joined together
  *      * Someting akin to SQL's `COALESCE()` function?
  *  [ ] API functions that rely on `FILE*` arguments should be reconsidered so
@@ -3815,7 +3816,10 @@ int w_call(W_runtime *rt, const char *sub, const char *argspec, ...) {
             char *out;
             const char *s = va_arg(ap, const char *);
             size_t len = w_strlen(s);
-            if (len > WTS_UINT_MAX) return
+            if (len > WTS_UINT_MAX) {
+                ready = 0;
+                break;
+            }
             var->v.sp = rt_alloc(rt, HO_STRING, (w_uint)len + 1);
             if(!var->v.sp) {
                 ready = 0;
