@@ -11,6 +11,20 @@ WTS - What The Script!?
  *      * `A AND B` is equivalent to `!A ? A : B`
  *      * `A OR B` is equivalent to `A ? A : B`
  *      [x] If we have special variants of the JZ and JNZ then we can have more efficient bytecode.
+ *  [x] Short-circuiting exposed an issue with the _truthiness_ of strings:
+ *      * You'd expect `Q="value"` followed by `Q=Q OR "default"` to result in `Q` being `"value"`,
+ *        but the _JNZ_-family of instuctions do a `atoi("value")` internally, resulting in the
+ *        branch being taken.
+ *      * I should rather replace the `w_as_number()` call in those instructions with a new
+ *        function `is_truthy()` that will consider `""` as false, and other strings as true.
+ *      * What about a string `"0"`?
+ *        * My first thought is that that's what the `NUM()` built-in function is for.
+ *        * I then really need the `TYPEOF()` function as below.
+ *      * This is how JavaScript defines [truthiness](https://developer.mozilla.org/en-US/docs/Glossary/Truthy)
+ *        * Applying to WTS, only `0` and `""` would be considered false.
+ *      * According to [Wikipedia](https://en.wikipedia.org/wiki/Truth_value#Computing), Python
+ *        treats empty containers (`[]` and `{}`) as false as well, which aligns more with my thinking
+ *        * Here's more info about [truthiness in Python](https://www.freecodecamp.org/news/truthy-and-falsy-values-in-python/)
  *  [x] Replace the expression parser with a Pratt parser
  *  [ ] I'm starting to regret making linefeeds significant.
  *      * I've experimented in a seprate branch with a more Lua-like syntax
@@ -24,7 +38,7 @@ WTS - What The Script!?
  *         but the declarations are all over **wts.h**
  *     [ ] I really should use my own **d.awk** script instead of Markdeep
  *  * Ideas for more built-in functions:
- *      * A `TYPEOF(x)` function that returns "string", "int", "array" or "dict"
+ *      * A `TYPEOF(x)` function that returns "string", "number", "array" or "dict"
  *      * `JOIN(array)` that returns a string of the array elements joined together
  *      * Someting akin to SQL's `COALESCE()` function?
  *  [ ] API functions that rely on `FILE*` arguments should be reconsidered so
@@ -309,7 +323,7 @@ typedef enum {
     I_PUSHG, I_POPG, /* Push/Pop global variables */
     I_PUSHB, I_POPB, /* Push/Pop proc args (relative to bp) */
     I_PUSHL, I_POPL, /* Push/Pop proc locals (relative to fp) */
-    I_JMP, I_JZ, I_JNZ, I_JZK, I_JNZK,
+    I_JMP, I_JNT, I_JT, I_JNTK, I_JTK,
     I_SAVEBP, I_ENTER,
     I_CALL, I_CALLX, /* CALL for internal procs, CALLX for external procs */
     I_RET,
@@ -1138,7 +1152,7 @@ noargs_2:
     } else if(accept(parser, TT_IF)) {
         if(!parse_expr(parser)) return 0;
 
-        EMIT_RESERVE(parser, I_JZ, a);
+        EMIT_RESERVE(parser, I_JNT, a);
 
         if(!expect(parser, TT_THEN)) return 0;
 
@@ -1159,7 +1173,7 @@ elseif:
                 EMIT_RESERVE(parser, I_JMP, ends[nends++]);
                 SET_OPERAND(parser, a, parser->ncode);
                 if(!parse_expr(parser)) return 0;
-                EMIT_RESERVE(parser, I_JZ, a);
+                EMIT_RESERVE(parser, I_JNT, a);
 
                 if(!expect(parser, TT_THEN)) return 0;
 
@@ -1212,7 +1226,7 @@ elseif:
                 EMIT(parser, I_DUP);
                 if(!parse_literal(parser)) return 0;
                 EMIT(parser, I_CMPEQ);
-                EMIT_RESERVE(parser, I_JNZ, clauses[nclauses++]);
+                EMIT_RESERVE(parser, I_JT, clauses[nclauses++]);
             } while(accept(parser, ','));
             EMIT_RESERVE(parser, I_JMP, a);
 
@@ -1242,7 +1256,7 @@ elseif:
         a = parser->ncode;
         if(!parse_expr(parser)) return 0;
 
-        EMIT_RESERVE(parser, I_JZ, a2);
+        EMIT_RESERVE(parser, I_JNT, a2);
 
         if(!expect(parser, TT_DO)) return 0;
         if(!expect(parser, TT_NEWLINE)) return 0;
@@ -1269,10 +1283,10 @@ elseif:
         c = parser->ncode;
         if(accept(parser, TT_WHILE)) {
             if(!parse_expr(parser)) return 0;
-            EMIT_PTR(parser, I_JNZ, a);
+            EMIT_PTR(parser, I_JT, a);
         } else if(accept(parser, TT_UNTIL)) {
             if(!parse_expr(parser)) return 0;
-            EMIT_PTR(parser, I_JZ, a);
+            EMIT_PTR(parser, I_JNT, a);
         } else {
             EMIT_PTR(parser, I_JMP, a);
         }
@@ -1306,10 +1320,10 @@ elseif:
             if(!parse_expr(parser)) return 0;
             if(comp == TT_TO) {
                 EMIT(parser, I_CMPLE);
-                EMIT_RESERVE(parser, I_JZ, end);
+                EMIT_RESERVE(parser, I_JNT, end);
             } else {
                 EMIT(parser, I_CMPLT);
-                EMIT_RESERVE(parser, I_JNZ, end);
+                EMIT_RESERVE(parser, I_JT, end);
             }
             EMIT_RESERVE(parser, I_JMP, body2);
 
@@ -1638,7 +1652,7 @@ static int led_binop(Parser *parser, int token) {
 
 static int led_logicop(Parser *parser, int token) {
     w_ptr rsrv;
-    EMIT_RESERVE(parser, token == TT_AND ? I_JZK : I_JNZK, rsrv);
+    EMIT_RESERVE(parser, token == TT_AND ? I_JNTK : I_JTK, rsrv);
     if(!expression(parser, pr_prec(token))) return 0;
     SET_OPERAND(parser, rsrv, parser->ncode);
     return 1;
@@ -2067,17 +2081,17 @@ static void dump_bytecode(const W_bytecode *bc) {
             case I_JMP  :
                 w_printf("%-8s %04X\n", "JMP", operand);
                 break;
-            case I_JZ  :
-                w_printf("%-8s %04X\n", "JZ", operand);
+            case I_JNT  :
+                w_printf("%-8s %04X\n", "JNT", operand);
                 break;
-            case I_JNZ  :
-                w_printf("%-8s %04X\n", "JNZ", operand);
+            case I_JT  :
+                w_printf("%-8s %04X\n", "JT", operand);
                 break;
-            case I_JZK  :
-                w_printf("%-8s %04X\n", "JZK", operand);
+            case I_JNTK  :
+                w_printf("%-8s %04X\n", "JNTK", operand);
                 break;
-            case I_JNZK  :
-                w_printf("%-8s %04X\n", "JNZK", operand);
+            case I_JTK  :
+                w_printf("%-8s %04X\n", "JTK", operand);
                 break;
             case I_SAVEBP  : w_printf("%-8s %04X\n", "SAVEBP", operand); break;
             case I_ENTER  :
@@ -3246,6 +3260,9 @@ static w_op_t decode(unsigned char *code, w_ptr *pc, w_int *operand) {
     return op;
 }
 
+/**
+ * # VM Instructions
+ */
 static int run(W_runtime *rt, w_ptr pc) {
     w_uint opcode, index, ctr = 0;
     W_value *var, *stack = rt->stack;
@@ -3267,9 +3284,12 @@ static int run(W_runtime *rt, w_ptr pc) {
         indicate something didn't compile correctly. */
 
         switch(opcode) {
+            /** * NOP - No operation */
             case I_NOP : break;
+            /** * END - Halts the VM */
             case I_END : rt->state = W_STATE_HALTED; break;
 
+            /** * PUSHN - Push a numeric literal on the stack */
             case I_PUSHN  :
                 if(rt->sp == MAX_STACK)
                     return w_error("%u: stack overflow @%d", find_line(rt, pc), __LINE__);
@@ -3278,6 +3298,7 @@ static int run(W_runtime *rt, w_ptr pc) {
                 rt->sp++;
                 break;
 
+            /** * PUSHS - Push a string literal on the stack. */
             case I_PUSHS : {
                 if(rt->sp == MAX_STACK)
                     return w_error("%u: stack overflow @%d", find_line(rt, pc), __LINE__);
@@ -3286,6 +3307,7 @@ static int run(W_runtime *rt, w_ptr pc) {
                 rt->sp++;
             } break;
 
+            /** * PUSHG - Push a global variable on the stack */
             case I_PUSHG :
                 if(rt->sp == MAX_STACK)
                     return w_error("%u: stack overflow @%d", find_line(rt, pc), __LINE__);
@@ -3319,6 +3341,7 @@ static int run(W_runtime *rt, w_ptr pc) {
                 rt->sp++;
                 break;
 
+            /** * POPG - pop the stack into a global variable */
             case I_POPG :
                 assert(rt->sp > 0);
 
@@ -3340,6 +3363,9 @@ static int run(W_runtime *rt, w_ptr pc) {
 
                 break;
 
+            /** * PUSHB - Push a value relative to the _base pointer_ onto the stack.
+             *    The base pointer is used for function arguments
+             */
             case I_PUSHB :
                 if(rt->sp == MAX_STACK)
                     return w_error("%u: stack overflow @%d", find_line(rt, pc), __LINE__);
@@ -3349,6 +3375,7 @@ static int run(W_runtime *rt, w_ptr pc) {
                 rt->sp++;
                 break;
 
+            /** * POPB - Pops the stack into a variable relative to the base pointer */
             case I_POPB :
                 assert(rt->sp > 0);
                 rt->sp--;
@@ -3357,6 +3384,7 @@ static int run(W_runtime *rt, w_ptr pc) {
                 var->v = stack[rt->sp].v;
                 break;
 
+            /** * PUSHL - Push a local variable (relative to the frame pointer) onto the stack */
             case I_PUSHL :
                 if(rt->sp == MAX_STACK)
                     return w_error("%u: stack overflow @%d", find_line(rt, pc), __LINE__);
@@ -3366,6 +3394,7 @@ static int run(W_runtime *rt, w_ptr pc) {
                 rt->sp++;
                 break;
 
+            /** * POPL - Pops the stack into a local variable */
             case I_POPL :
                 assert(rt->sp > 0);
                 rt->sp--;
@@ -3374,40 +3403,46 @@ static int run(W_runtime *rt, w_ptr pc) {
                 var->v = stack[rt->sp].v;
                 break;
 
+            /** * JMP - Unconditional jump */
             case I_JMP  :
                 pc = operand;
                 break;
 
-            case I_JZ :
+            /** * JNT - Jump if the top of the stack is not truthy */
+            case I_JNT :
                 assert(rt->sp > 0);
-                if(!w_as_number(rt, &stack[--rt->sp]))
+                if(!w_is_true(rt, &stack[--rt->sp]))
                     pc = operand;
                 break;
 
-            case I_JNZ :
+            /** * JT - Jump if the top of the stack is truthy */
+            case I_JT :
                 assert(rt->sp > 0);
-                if(w_as_number(rt, &stack[--rt->sp]))
+                if(w_is_true(rt, &stack[--rt->sp]))
                     pc = operand;
                 break;
 
-            /* JZK and JNZK _Keeps_ the value on the stack if the branch
+            /* JNTK and JTK _Keeps_ the value on the stack if the branch
              is taken. Used for short circuiting AND and OR operations */
-            case I_JZK :
+            /** * JNTK - Jump if the top of the stack is not truthy and _keep_ the value, otherwise pop the stack */
+            case I_JNTK :
                 assert(rt->sp > 0);
-                if(!w_as_number(rt, &stack[rt->sp-1]))
+                if(!w_is_true(rt, &stack[rt->sp-1]))
                     pc = operand;
                 else
                     rt->sp--;
                 break;
 
-            case I_JNZK :
+            /** * JTK - Jump if the top of the stack is truthy and _keep_ the value, otherwise pop the stack */
+            case I_JTK :
                 assert(rt->sp > 0);
-                if(w_as_number(rt, &stack[rt->sp-1]))
+                if(w_is_true(rt, &stack[rt->sp-1]))
                     pc = operand;
                 else
                     rt->sp--;
                 break;
 
+            /** * SAVEBP - Push the base pointer onto the stack and reserve space for function arguments */
             case I_SAVEBP:
                 if(rt->sp == MAX_STACK)
                     return w_error("%u: stack overflow @%d", find_line(rt, pc), __LINE__);
@@ -3417,6 +3452,7 @@ static int run(W_runtime *rt, w_ptr pc) {
                 rt->sp++;
                 break;
 
+            /** * ENTER - Enter subroutine: Push frame pointer and reserve stack space for local variables */
             case I_ENTER: {
                 if(rt->sp == MAX_STACK)
                     return w_error("%u: stack overflow @%d", find_line(rt, pc), __LINE__);
@@ -3435,6 +3471,7 @@ static int run(W_runtime *rt, w_ptr pc) {
 #endif
                 } break;
 
+            /** * CALL - Call subroutine */
             case I_CALL  :
                 if(rt->sp == MAX_STACK)
                     return w_error("%u: stack overflow @%d", find_line(rt, pc), __LINE__);
@@ -3444,6 +3481,7 @@ static int run(W_runtime *rt, w_ptr pc) {
                 pc = operand;
                 break;
 
+            /** * RET - Return from subroutine: Restore sp, fp, bp and program counter */
             case I_RET :
                 rt->sp = rt->fp - 1;
                 assert(stack[rt->sp].type == WV_PTR);
@@ -3456,6 +3494,7 @@ static int run(W_runtime *rt, w_ptr pc) {
                 rt->bp = tmp;
                 break;
 
+            /** * CALLX - Call external function (function defined through the C API) */
             case I_CALLX  : {
                 w_uint argc;
                 W_value *argv;
@@ -3479,10 +3518,15 @@ static int run(W_runtime *rt, w_ptr pc) {
                 rt->bp = tmp;
             } break;
 
+            /** * ADD - Pop two values from the stack, add them, and push the result */
             case I_ADD :
+            /** * SUB - Pop two values from the stack, subtract them, and push the result */
             case I_SUB :
+            /** * MUL - Pop two values from the stack, multiply them, and push the result */
             case I_MUL :
+            /** * DIV - Pop two values from the stack, divide them, and push the result */
             case I_DIV :
+            /** * MOD - Pop two values from the stack, take their modulus, and push the result */
             case I_MOD :
             {
                 w_int a, b, c;
@@ -3513,6 +3557,7 @@ static int run(W_runtime *rt, w_ptr pc) {
                 stack[rt->sp].v.n = c;
                 rt->sp++;
             } break;
+            /** * NOT - Pop a value from the stack and pushes its logical NOT */
             case I_NOT :
             {
                 w_int a;
@@ -3526,6 +3571,7 @@ static int run(W_runtime *rt, w_ptr pc) {
                 var->type = WV_NUM;
                 var->v.n = a;
             } break;
+            /** * CAT - Pops two values from the stack, concatenate them as strings, and push the result. */
             case I_CAT :
             {
                 if(!valid_operand(&stack[rt->sp - 1]) || !valid_operand(&stack[rt->sp - 2]))
@@ -3535,8 +3581,11 @@ static int run(W_runtime *rt, w_ptr pc) {
                 rt->sp--; /* popped 2 then pushed 1 */
             } break;
 
+            /** * CMPEQ - Pops two values from the stack, compares them for equality, and pushes the result */
             case I_CMPEQ :
+            /** * CMPEQ - Pops two values from the stack, compares the first less than the second, and pushes the result */
             case I_CMPLT :
+            /** * CMPEQ - Pops two values from the stack, compares the first less or equal to the second, and pushes the result */
             case I_CMPLE :
             {
                 w_int c;
@@ -3556,6 +3605,7 @@ static int run(W_runtime *rt, w_ptr pc) {
                 rt->sp++;
             } break;
 
+            /** * DIM - pushes a new, empty dict onto the stack */
             case I_DIM : {
                 w_ptr ptr;
                 if(rt->sp == MAX_STACK)
@@ -3567,6 +3617,7 @@ static int run(W_runtime *rt, w_ptr pc) {
                 var->type = WV_ARR;
                 var->v.ap = ptr;
             } break;
+            /** * DICT - pushes a new, empty dict onto the stack */
             case I_DICT: {
                 w_ptr ptr;
                 if(rt->sp == MAX_STACK)
@@ -3578,6 +3629,7 @@ static int run(W_runtime *rt, w_ptr pc) {
                 var->type = WV_DICT;
                 var->v.ap = ptr;
             } break;
+            /** * ASET - retrieves an array or dict, a key and a value from the stack, and sets the element in the array/dict */
             case I_ASET : {
                 W_value *val;
                 assert(rt->sp >= 3);
@@ -3611,6 +3663,7 @@ static int run(W_runtime *rt, w_ptr pc) {
                 } else
                     return w_error("%u: not an array/dictionary in assignment", find_line(rt, pc));
             } break;
+            /** * AGET - retrieves an array or dict and a key from the stack, and gets the key in the array/dict and pushes the result */
             case I_AGET : {
                 assert(rt->sp >= 2);
                 var = &stack[rt->sp-2];
@@ -3636,6 +3689,7 @@ static int run(W_runtime *rt, w_ptr pc) {
                 } else
                     return w_error("%u: not an array/dictionary in expression", find_line(rt, pc));
             } break;
+            /** * DUP - Duplicates the top of the stack */
             case I_DUP: {
                 if(rt->sp == MAX_STACK)
                     return w_error("%u: stack overflow @%d", find_line(rt, pc), __LINE__);
@@ -3643,12 +3697,14 @@ static int run(W_runtime *rt, w_ptr pc) {
                 rt->sp++;
                 /*printf("DUP @ %04X: Stack @ %u\n", pc-2, rt->sp);*/
             } break;
+            /** * CLR - Clears the top value off of the stack */
             case I_CLR: {
                 if(rt->sp == 0)
                     return w_error("%u: stack underflow @%d", find_line(rt, pc), __LINE__);
                 rt->sp--;
                 /*printf("CLR @ %04X: Stack @ %u\n", pc-2, rt->sp);*/
             } break;
+            /** * FIRST - Pops an array/dict from the stack and pushes its first key onto the stack */
             case I_FIRST:
                 assert(rt->sp >= 1);
                 var = &stack[rt->sp-1];
@@ -3661,10 +3717,10 @@ static int run(W_runtime *rt, w_ptr pc) {
                 } else
                     return w_error("%u: not an array/dictionary in loop", find_line(rt, pc));
                 break;
+            /** * NEXT - Pops an array/dict and the current index/key from the stack.
+             *    If it was the last key/index, it jumps to the operand, else it pushes the next key/index onto the stack
+             */
             case I_NEXT:
-                /* Pops an array/dict and the current index/key from the stack.
-                If it was the last key/index, it jumps to the operand, else
-                it pushes the next key/index onto the stack */
                 assert(rt->sp >= 2);
                 var = &stack[rt->sp-2];
                 if(var->type == WV_ARR) {
@@ -4185,21 +4241,6 @@ const char *w_as_string_cvrt(W_runtime *rt, W_value *val) {
     }
 }
 
-/*
-const char *w_string_value(W_runtime *rt, const W_value *val, char *buffer, unsigned int buf_size) {
-    switch(val->type) {
-    case WV_NUM:
-        w_itoa(val->v.n, buffer, buf_size);
-        return buffer;
-    case WV_CSTR:
-        return REAL_ADDR(rt->meta, val->v.sp);
-    case WV_DSTR:
-        return CHAR_PTR(val->v.sp);
-    default:
-        return "";
-    }
-}*/
-
 int w_is_number(W_value *val) {
     return val->type == WV_NUM;
 }
@@ -4209,7 +4250,7 @@ w_int w_as_number(W_runtime *rt, const W_value *val) {
         return w_atoi(CHAR_PTR(val->v.sp));
     } else if(val->type == WV_CSTR) {
         return w_atoi(REAL_ADDR(rt->meta, val->v.sp));
-    } else if(val->type == WV_ARR) {
+    } else if(val->type == WV_ARR || val->type == WV_DICT) {
         return 0;
     }
     assert(val->type == WV_NUM);
@@ -4222,6 +4263,24 @@ int w_is_array(W_value *val) {
 
 int w_is_dict(W_value *val) {
     return val->type == WV_DICT;
+}
+
+int w_is_true(W_runtime *rt, const W_value *val) {
+    if(val->type == WV_DSTR) {
+        const char *s = CHAR_PTR(val->v.sp);
+        return *s != '\0';
+    } else if(val->type == WV_CSTR) {
+        const char *s = REAL_ADDR(rt->meta, val->v.sp);
+        return *s != '\0';
+    } else if(val->type == WV_ARR) {
+        HeapArray *array = REAL_ADDR(rt->ram, val->v.ap);
+        return array->dim;
+    } else if(val->type == WV_DICT) {
+        HeapDict *dic = REAL_ADDR(rt->ram, val->v.ap);
+        return dic->fill;
+    }
+    assert(val->type == WV_NUM);
+    return val->v.n;
 }
 
 W_value *w_get_return(W_runtime *rt) {
