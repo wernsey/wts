@@ -38,8 +38,9 @@ WTS - What The Script!?
  *         but the declarations are all over **wts.h**
  *     [ ] I really should use my own **d.awk** script instead of Markdeep
  *  * Ideas for more built-in functions:
- *      * A `TYPEOF(x)` function that returns "string", "number", "array" or "dict"
- *      * `JOIN(array)` that returns a string of the array elements joined together
+ *      [x] A `TYPEOF(x)` function that returns "string", "number", "array" or "dict"
+ *      * `JOIN(array, [delim])` that returns a string of the array elements joined together...
+ *      * ...and a `SPLIT(string, [delim])` function that splits a string at delimeters into an array.
  *      * Someting akin to SQL's `COALESCE()` function?
  *  [ ] API functions that rely on `FILE*` arguments should be reconsidered so
  *      that it could be used where filesystems are unavailable:
@@ -4671,6 +4672,25 @@ static int bif_num(W_runtime *rt, int argc, W_value *argv) {
 }
 
 /**
+ * `TYPEOF(v)`
+ * :   Returns the type of `v` as a string.
+ * :   Possible values are "number", "string", "array" or "dict"
+ */
+static int bif_typeof(W_runtime *rt, int argc, W_value *argv) {
+    if(argc < 1)
+        return w_error("%u: TYPEOF() expects an argument", w_current_line(rt));
+    if(argv->type == WV_DSTR || argv->type == WV_CSTR) {
+        return w_return_string(rt, "string");
+    } else if(argv->type == WV_ARR) {
+        return w_return_string(rt, "array");
+    } else if(argv->type == WV_DICT) {
+        return w_return_string(rt, "dict");
+    }
+    assert(argv->type == WV_NUM);
+    return w_return_string(rt, "number");
+}
+
+/**
  * ## String Functions
  *
  * `LEN(s)`
@@ -5111,6 +5131,7 @@ void w_init_stdlib() {
     w_add_function("CHR", bif_chr);
     w_add_function("STR", bif_str);
     w_add_function("NUM", bif_num);
+    w_add_function("TYPEOF", bif_typeof);
     w_add_function("LEN", bif_len);
     w_add_function("UCASE", bif_ucase);
     w_add_function("LCASE", bif_lcase);

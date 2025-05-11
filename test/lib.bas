@@ -34,6 +34,11 @@ print '* MATCH ..: ', MATCH('foooooo', 'f*o')
 print '* MATCH ..: ', MATCH('foooooo', 'f*a')
 print '* MATCH ..: ', MATCH('fooooob', 'f*oo?')
 
+print 'TYPEOF(0) ........:', TYPEOF(0)
+print 'TYPEOF("foo") ....:', TYPEOF("foo")
+print 'TYPEOF([1]) ......:', TYPEOF([1])
+print 'TYPEOF({1:"x"}) ..:', TYPEOF({1:"x"})
+
 print "fin"
 
 #print undefed('x')
