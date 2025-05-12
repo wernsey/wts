@@ -518,17 +518,24 @@ w_int w_as_number(W_runtime *rt, const W_value *val);
  * * `int w_is_number(W_value *val)`
  * * `int w_is_array(W_value *val)`
  * * `int w_is_dict(W_value *val)`
+ * * `int w_is_true(W_runtime *rt, const W_value *val)`
  *
  * `w_is_number` returns 1 if the value `val` is a string (`WV_DSTR` or `WV_CSTR`),
  * `w_is_number` returns 1 if `val` is a number (`WV_NUM`), `w_is_array` returns
  * 1 if it is an array (`WV_ARR`) and `w_is_dict` returns 1 if it is a dictionary.
  *
  * All of them return 0 if the value is not the specific type.
+ *
+ * `w_is_true` returns true if its `val` argument is _truthy_ according to
+ * WTS' rules: the number 0, the empty string `""`, an empty array `[]` or
+ * an empty dict `{}` are false; Any other values are true.
  */
 int w_is_string(W_value *val);
 int w_is_number(W_value *val);
 int w_is_array(W_value *val);
 int w_is_dict(W_value *val);
+
+int w_is_true(W_runtime *rt, const W_value *val);
 
 W_value *w_dim(W_runtime *rt, unsigned int len);
 int w_array_len(W_runtime *rt, W_value *arrayv);
