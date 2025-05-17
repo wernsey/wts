@@ -6,6 +6,8 @@ wts
 
 docs.md.html
 
+splits
+
 *.old
 *.bak
 *.tmp

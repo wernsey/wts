@@ -52,7 +52,7 @@ docs.md.html : include/wts.h src/wts.c src/main.c src/io.c
 	@echo '<script src="https://morgan3d.github.io/markdeep/latest/markdeep.min.js" charset="utf-8"></script>' >> $@
 	@echo '<script>window.alreadyProcessedMarkdeep||(document.body.style.visibility="visible")</script>' >> $@
 
-.PHONY : clean deps fixdos
+.PHONY : clean deps fixdos split
 
 deps:
 	$(CC) -MM -I include $(SOURCES)
@@ -62,6 +62,14 @@ deps:
 fixdos:
 	unix2dos src/*.c include/*.h
 
+split: src/wts.c extra/split.awk | splits
+	awk -f extra/split.awk src/wts.c
+	cp extra/Makefile.splits splits/Makefile
+
+splits:
+	mkdir -p $@
+
 clean:
 	-rm -f *.o $(EXECUTABLE)
 	-rm -f docs.md.html
+	-rm -rf splits
