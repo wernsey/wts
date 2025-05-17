@@ -72,6 +72,8 @@ WTS - What The Script!?
 
 #include "wts.h"
 
+/*<<< splits/internal.h */
+
 /* I'll keep the code that helps me debug the GC
 around for a while longer, given its complexity */
 #ifndef DEBUG_GC
@@ -180,6 +182,8 @@ Also the number of clauses (comma separated literals) per CASE. */
 # endif
 #endif
 
+#define STATIC static
+
 /* These are the functions for which you'll need to find replacements
 if you want to use the runtime without a Standard C library.
 (I toyed with the idea of using the runtime on an embedded system of
@@ -197,41 +201,7 @@ some sort which retrieves the bytecode as a binary blob from somewhere)
 #define w_memmove(d, s, n)  memmove(d, s, n)
 #define w_memset(d, v, n)   memset(d, v, n)
 
-static int w_stricmp(const char *p, const char *q);
-
-int w_debug_info = 1;
-
-#if 0
-/* You need to define your own PRNG */
-int default_rand_fun() {
-    return 4;
-}
-int (*W_rand_fun)() = default_rand_fun;
-#else
-int (*W_rand_fun)() = rand;
-#endif
-
-static void default_error_fun(const char *e) {
-    fputs("error: ", stderr);
-    fputs(e, stderr);
-    fputc('\n', stderr);
-    fflush(stderr);
-}
-W_output_fun w_error_fun = default_error_fun;
-
-static void default_print_fun(const char *str) {
-    fputs(str, stdout);
-    fflush(stdout);
-}
-W_output_fun w_print_fun = default_print_fun;
-
-/* The functions that can be called by the interpreter.
-I'm not too fond that this is a global variable, but there's no other convenient place to put it */
-static struct function {
-    const char *name;
-    W_function fun;
-} functions[MAX_FUNCTIONS];
-static w_uint num_functions = 0;
+STATIC int w_stricmp(const char *p, const char *q);
 
 /* Header data in the bytecode */
 typedef struct W_bytecode_header {
@@ -268,45 +238,6 @@ enum TokenType {
     TT_MOD,
     TT_NEQ, TT_LE, TT_GE
 };
-
-static struct Keyword {
-    const char *name;
-    int token;
-} keywords[] = {
-    /* N.B. This list needs to stay sorted for the bsearch to work */
-    {"AND", TT_AND},
-    {"BEGIN", TT_BEGIN},
-    {"BREAK", TT_BREAK},
-    {"CASE", TT_CASE},
-    {"CONTINUE", TT_CONTINUE},
-    {"DEFAULT", TT_DEFAULT},
-    {"DO", TT_DO},
-    {"DOWNTO", TT_DOWNTO},
-    {"ELSE", TT_ELSE},
-    {"END", TT_END},
-    {"FOR", TT_FOR},
-    {"IF", TT_IF},
-    {"IN", TT_IN},
-    {"LOCAL", TT_LOCAL},
-    {"LOOP", TT_LOOP},
-    {"MOD", TT_MOD},
-    {"NOT", TT_NOT},
-    {"OR", TT_OR},
-    {"PROC", TT_PROC},
-    {"RETURN", TT_RETURN},
-    {"SELECT", TT_SELECT},
-    {"STEP", TT_STEP},
-    {"THEN", TT_THEN},
-    {"TO", TT_TO},
-    {"UNTIL", TT_UNTIL},
-    {"WHILE", TT_WHILE},
-    {NULL, 0}
-};
-
-static int kw_cmp(const void *ap, const void *bp) {
-    const struct Keyword *a = ap, *b = bp;
-    return w_strcmp(a->name, b->name);
-}
 
 /* For historical reasons, WIDE_OPERAND is 16-bit in the 16-bit build (`WTS_32BIT` == 0)
  * and 32-bit in the 32-bit build ('WTS_32BIT' == 1). The 32-bit version can encode
@@ -378,6 +309,72 @@ typedef struct local {
     char isArg;
 } local;
 
+struct function {
+    const char *name;
+    W_function fun;
+};
+
+STATIC w_op_t decode(unsigned char *code, w_ptr *pc, w_int *operand);
+
+/*#extern struct function functions[MAX_FUNCTIONS]; */
+/*#extern w_uint num_functions; */
+/*#extern void init_bytecode(W_bytecode *bc); */
+/*#extern w_uint get_checksum(); */
+/*#extern void out_string(const char *s); */
+/*#extern const char *w_itoa(int x, char *a, unsigned int n); */
+/*#extern w_uint find_line_meta(const char *meta, w_ptr pc); */
+
+/*<<< splits/globals.c */
+/*#include <stdio.h> */
+/*#include <stdlib.h> */
+/*#include <stdarg.h> */
+/*#include <string.h> */
+/*#include <ctype.h> */
+/*#include <assert.h> */
+/*#include "wts.h" */
+/*#include "internal.h" */
+
+int w_debug_info = 1;
+
+#if 0
+/* You need to define your own PRNG */
+int default_rand_fun() {
+    return 4;
+}
+int (*W_rand_fun)() = default_rand_fun;
+#else
+int (*W_rand_fun)() = rand;
+#endif
+
+static void default_error_fun(const char *e) {
+    fputs("error: ", stderr);
+    fputs(e, stderr);
+    fputc('\n', stderr);
+    fflush(stderr);
+}
+W_output_fun w_error_fun = default_error_fun;
+
+static void default_print_fun(const char *str) {
+    fputs(str, stdout);
+    fflush(stdout);
+}
+W_output_fun w_print_fun = default_print_fun;
+
+
+/* The functions that can be called by the interpreter.
+I'm not too fond that this is a global variable, but there's no other convenient place to put it */
+STATIC struct function functions[MAX_FUNCTIONS];
+STATIC w_uint num_functions = 0;
+
+/*<<< splits/compiler.c */
+/*#include <stdio.h> */
+/*#include <stdlib.h> */
+/*#include <string.h> */
+/*#include <ctype.h> */
+/*#include <assert.h> */
+/*#include "wts.h" */
+/*#include "internal.h" */
+
 typedef struct parser {
 
     struct input_reader *reader;
@@ -421,6 +418,45 @@ typedef struct parser {
 
 } Parser;
 
+static struct Keyword {
+    const char *name;
+    int token;
+} keywords[] = {
+    /* N.B. This list needs to stay sorted for the bsearch to work */
+    {"AND", TT_AND},
+    {"BEGIN", TT_BEGIN},
+    {"BREAK", TT_BREAK},
+    {"CASE", TT_CASE},
+    {"CONTINUE", TT_CONTINUE},
+    {"DEFAULT", TT_DEFAULT},
+    {"DO", TT_DO},
+    {"DOWNTO", TT_DOWNTO},
+    {"ELSE", TT_ELSE},
+    {"END", TT_END},
+    {"FOR", TT_FOR},
+    {"IF", TT_IF},
+    {"IN", TT_IN},
+    {"LOCAL", TT_LOCAL},
+    {"LOOP", TT_LOOP},
+    {"MOD", TT_MOD},
+    {"NOT", TT_NOT},
+    {"OR", TT_OR},
+    {"PROC", TT_PROC},
+    {"RETURN", TT_RETURN},
+    {"SELECT", TT_SELECT},
+    {"STEP", TT_STEP},
+    {"THEN", TT_THEN},
+    {"TO", TT_TO},
+    {"UNTIL", TT_UNTIL},
+    {"WHILE", TT_WHILE},
+    {NULL, 0}
+};
+
+static int kw_cmp(const void *ap, const void *bp) {
+    const struct Keyword *a = ap, *b = bp;
+    return w_strcmp(a->name, b->name);
+}
+
 static int get_char(Parser *parser) {
     struct input_reader *reader = parser->reader;
     if(reader->last_char) {
@@ -444,7 +480,6 @@ static w_ptr const_alloc(Parser *parser, w_uint size) {
     parser->meta_size += size;
     return ptr;
 }
-
 
 #define EMIT_ERROR SENTINEL
 
@@ -1652,8 +1687,8 @@ static w_ptr bc_c_alloc(W_bytecode *bc, w_ptr size) {
     return ptr;
 }
 
-static w_uint find_line_meta(const char *meta, w_ptr pc);
-static w_op_t decode(unsigned char *code, w_ptr *pc, w_int *operand);
+STATIC w_uint find_line_meta(const char *meta, w_ptr pc);
+STATIC w_op_t decode(unsigned char *code, w_ptr *pc, w_int *operand);
 
 static int resolve_procs(W_bytecode *bc) {
     w_ptr p = 0, a;
@@ -1775,7 +1810,7 @@ static int compile_pass(W_bytecode *bc, struct input_reader *reader) {
     return resolve_procs(bc);
 }
 
-static void init_bytecode(W_bytecode *bc) {
+STATIC void init_bytecode(W_bytecode *bc) {
     /* It is rather important that these are all the same size: */
     assert(sizeof(w_uint) == sizeof(w_int) && sizeof(w_uint) == sizeof(w_ptr));
 
@@ -1825,6 +1860,8 @@ int w_compile_file(W_bytecode *bc, FILE *file) {
     return w_compile_custom(bc, file_input_get_char, file);
 }
 
+/*<<< splits/globals.c */
+
 int w_printf(const char *fmt, ...) {
 #if W_REENTRANT
     char buffer1[W_STR_SIZE+1];
@@ -1860,12 +1897,12 @@ int w_error(const char *fmt, ...) {
 }
 
 /* Case insensitive strcmp() */
-static int w_stricmp(const char *p, const char *q) {
+STATIC int w_stricmp(const char *p, const char *q) {
     for(;*p && w_tolower(*p) == w_tolower(*q); p++, q++);
     return w_tolower(*p) - w_tolower(*q);
 }
 
-static const char *w_itoa(int x, char *a, unsigned int n) {
+STATIC const char *w_itoa(int x, char *a, unsigned int n) {
 	char *b = a, *c, t;
 	assert(a && n > 0);
 	if(!x) {
@@ -1896,7 +1933,29 @@ error:
 	return a;
 }
 
-static void out_string(const char *s) {
+/*<<< splits/internal.h */
+#ifndef __WATCOMC__
+#pragma pack(push, 1)
+#endif
+typedef struct io_header {
+    char sig[3];
+    unsigned char version;
+    w_uint bom;
+    w_uint chksum;
+    w_uint romsize;
+} io_header;
+#ifndef __WATCOMC__
+#pragma pack(pop)
+#endif
+
+/*<<< splits/bytecode.c */
+/*#include <stdio.h> */
+/*#include <string.h> */
+/*#include <assert.h> */
+/*#include "wts.h" */
+/*#include "internal.h" */
+
+STATIC void out_string(const char *s) {
 #if W_REENTRANT
     char buffer2[W_STR_SIZE+1];
 #endif
@@ -2108,25 +2167,11 @@ void w_show_info(W_bytecode *bc) {
 
 }
 
-#ifndef __WATCOMC__
-#pragma pack(push, 1)
-#endif
-typedef struct io_header {
-    char sig[3];
-    unsigned char version;
-    w_uint bom;
-    w_uint chksum;
-    w_uint romsize;
-} io_header;
-#ifndef __WATCOMC__
-#pragma pack(pop)
-#endif
-
 /* The purpose of the checksum is to make sure that the interpreter that's
 going to run the bytecode has the same functions as the one that was used
 to compile it (If they differ you're going to have some hurt).
 https://en.wikipedia.org/wiki/Fletcher%27s_checksum#Straightforward */
-static w_uint get_checksum() {
+STATIC w_uint get_checksum() {
     w_uint sum1 = 0, sum2 = 0, i, j;
     for(i = 0; i < num_functions; i++) {
         for(j = 0; functions[i].name[j]; j++) {
@@ -2327,6 +2372,9 @@ error:
     return rv;
 }
 
+/*<<< splits/internal.h */
+
+
 /* Maybe I should've kept the stack at the top of rt->ram and have it grow
 downwards, but I didn't, and the way I did it has at least some benefits */
 #define MAX_STACK   128
@@ -2364,6 +2412,22 @@ typedef struct HeapDict {
     w_uint  fill; /* Number of elements in the table */
     W_value buckets; /* An array */
 } HeapDict;
+
+/*#extern unsigned int garbage_collect(W_runtime *rt); */
+/*#extern w_ptr dim(W_runtime *rt, w_uint capacity); */
+/*#extern w_ptr dict(W_runtime *rt, w_uint icapacity); */
+/*#extern W_value *dict_next(W_runtime *rt, HeapDict *dict, const char *key); */
+/*#extern W_value *dict_get(W_runtime *rt, W_value *dictv, W_value *keyv); */
+/*#extern int dict_put(W_runtime *rt, W_value *dictv, W_value *keyv, W_value *val); */
+
+/*<<< splits/runtime.c */
+/*#include <stdlib.h> */
+/*#include <string.h> */
+/*#include <stdarg.h> */
+/*#include <ctype.h> */
+/*#include <assert.h> */
+/*#include "wts.h" */
+/*#include "internal.h" */
 
 static int isdptr(W_value *val) {
     return val->type == WV_DSTR || val->type == WV_ARR || val->type == WV_CONS || val->type == WV_DICT;
@@ -2480,7 +2544,7 @@ static void update_pointer(W_runtime *rt, W_value *val) {
     }
 }
 
-static unsigned int garbage_collect(W_runtime *rt) {
+STATIC unsigned int garbage_collect(W_runtime *rt) {
     w_ptr addr, bump, i, count, initial;
     HeapObj *obj, *dest;
 
@@ -2645,7 +2709,7 @@ static w_ptr rt_alloc(W_runtime *rt, HOType type, w_uint size) {
     return addr;
 }
 
-static w_ptr dim(W_runtime *rt, w_uint capacity) {
+STATIC w_ptr dim(W_runtime *rt, w_uint capacity) {
     HeapArray *array;
     w_uint index;
 #if FLEXIBLE_ARRAY
@@ -2708,7 +2772,7 @@ int w_array_set(W_runtime *rt, w_uint elem) {
     return 1;
 }
 
-static w_ptr dict(W_runtime *rt, w_uint icapacity) {
+STATIC w_ptr dict(W_runtime *rt, w_uint icapacity) {
     HeapDict *dic;
     w_ptr ap, aap;
     W_value *var;
@@ -2794,7 +2858,7 @@ static W_value *find_hash_element(W_runtime *rt, HeapDict *dict, const char *key
     return NULL;
 }
 
-static W_value *dict_get(W_runtime *rt, W_value *dictv, W_value *keyv) {
+STATIC W_value *dict_get(W_runtime *rt, W_value *dictv, W_value *keyv) {
     const char *key;
 
     W_value *consv;
@@ -2941,11 +3005,11 @@ static HeapCons *dict_put_val(W_runtime *rt, W_value *dictv, W_value *keyv, W_va
     return cons;
 }
 
-static int dict_put(W_runtime *rt, W_value *dictv, W_value *keyv, W_value *val) {
+STATIC int dict_put(W_runtime *rt, W_value *dictv, W_value *keyv, W_value *val) {
     return dict_put_val(rt, dictv, keyv, val) != NULL;
 }
 
-static W_value *dict_next(W_runtime *rt, HeapDict *dict, const char *key) {
+STATIC W_value *dict_next(W_runtime *rt, HeapDict *dict, const char *key) {
     HeapArray *buckets;
     HeapCons *cons;
     w_uint H = 0;
@@ -3016,7 +3080,7 @@ int w_dict_set(W_runtime *rt, const char *key) {
     return 1;
 }
 
-static w_uint find_line_meta(const char *meta, w_ptr pc) {
+STATIC w_uint find_line_meta(const char *meta, w_ptr pc) {
     w_ptr a, last = pc+1;
     W_meta_header *metahdr = (W_meta_header *)meta;
     if(!metahdr->lines)
@@ -3137,7 +3201,7 @@ static int valid_operand(W_value *v) {
     return !(v->type == WV_ARR || v->type == WV_CONS || v->type == WV_DICT);
 }
 
-static w_op_t decode(unsigned char *code, w_ptr *pc, w_int *operand) {
+STATIC w_op_t decode(unsigned char *code, w_ptr *pc, w_int *operand) {
     w_op_t opcode = *((w_op_t *)(code + *pc));
     w_op_t op = opcode & 0x3F;
     *pc += sizeof(w_op_t);
@@ -4227,6 +4291,16 @@ int w_add_function(const char *name, W_function fun) {
     f->fun = fun;
     return 1;
 }
+
+/*<<< splits/library.c */
+/*#include <stdio.h> */
+/*#include <stdlib.h> */
+/*#include <string.h> */
+/*#include <ctype.h> */
+/*#include <errno.h> */
+/*#include <assert.h> */
+/*#include "wts.h" */
+/*#include "internal.h" */
 
 /**
  * # Standard functions
