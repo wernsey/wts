@@ -977,7 +977,7 @@ static void fix_breaks_and_continues(Parser *parser, w_ptr bdest, w_ptr cdest) {
  *      | "return" [expr]
  *      | "if" expr "then" stmt [ "else" stmt ]
  *      | "select" expr
- *          { "case" literal {"," literal} ":" stmt }
+ *          { "case" literal {"," literal} ":" [ stmt ] }
  *          { "default" ":" stmt }
  *        "end"
  *      | "while" expr "do" stmt
@@ -1180,7 +1180,9 @@ noargs_2:
             if(!expect(parser, ':')) return 0;
 
             EMIT(parser, I_CLR); /* Clear the value pushed at (X) */
-            if(!parse_stmt(parser)) return 0;
+            if(!peek(parser, TT_CASE) && !peek(parser, TT_DEFAULT) && !peek(parser, TT_END)) {
+                if(!parse_stmt(parser)) return 0;
+            }
             EMIT_RESERVE(parser, I_JMP, ends[nends++]);
         }
         if(a != 0)

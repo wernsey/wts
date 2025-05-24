@@ -122,7 +122,7 @@ SELECT INPUT()
         PRINT "foo"
     CASE "exit":
         BREAK
-    #CASE "nothing" # You don't actually need a body
+    CASE "nothing": # You don't actually need a body
     DEFAULT:
         PRINT "Default option"
 END

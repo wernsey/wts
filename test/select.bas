@@ -8,6 +8,7 @@ SELECT INPUT()
         PRINT "Option 2 chosen"
     CASE 3, 'c', "C":
         PRINT "Option 3 chosen"
+    CASE 'n': # Do nothing
     DEFAULT:
         PRINT "Default option"
 END
