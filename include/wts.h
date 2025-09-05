@@ -2,7 +2,7 @@
 #define WTS_H
 
 /**
- *  **WTS - What the script!?**
+ *  <h1>WTS - What the script!?</h1>
  */
 
 #ifdef __cplusplus
@@ -10,9 +10,13 @@ extern "C" {
 #endif
 
 /**
- * # Definitions
+ * C API
+ * =====
  *
- * ## Constants
+ * Definitions
+ * -----------
+ *
+ * ### Constants
  *
  * These constants can be set when compiling the module to control some aspects of the
  * interpreter.
@@ -35,7 +39,7 @@ extern "C" {
 #define W_STR_SIZE     256
 
 /**
- * ## Typedefs
+ * ### Typedefs
  *
  * `w_op_t`
  * :    Type for the _opcode_ part for each bytecode instruction.
@@ -88,9 +92,9 @@ typedef unsigned short  w_ptr;
 typedef enum {WV_NUM, WV_DSTR, WV_CSTR, WV_ARR, WV_DICT, WV_CONS, WV_PTR} W_type;
 
 /**
- * ## Structures
+ * ### Structures
  *
- * ### `typedef struct W_bytecode W_bytecode`
+ * #### `typedef struct W_bytecode W_bytecode`
  *
  * Stores the byte code that has been compiled.
  */
@@ -100,7 +104,7 @@ typedef struct W_bytecode {
 } W_bytecode;
 
 /**
- * ### `typedef struct W_value W_value`
+ * #### `typedef struct W_value W_value`
  *
  * Variables and values stored in the VM
  */
@@ -116,7 +120,7 @@ typedef struct W_value {
 } W_value;
 
 /**
- * ### `enum W_rt_state`
+ * #### `enum W_rt_state`
  *
  * State the interpreter could be in:
  *
@@ -135,7 +139,7 @@ enum W_rt_state {
 };
 
 /**
- * ### `typedef struct W_runtime W_runtime`
+ * #### `typedef struct W_runtime W_runtime`
  *
  * Runtime data structure of the virtual machine.
  *
@@ -172,11 +176,10 @@ typedef struct W_runtime {
 } W_runtime;
 
 /**
- * # Global variables
+ * Global variables
+ * ----------------
  *
- * ```c
- * extern int w_debug_info;
- * ```
+ * * `extern int w_debug_info;`
  *
  * If non-zero (default) the compiler will add line number information.
  *
@@ -187,9 +190,7 @@ typedef struct W_runtime {
 extern int w_debug_info;
 
 /**
- * ```c
- * extern int (*W_rand_fun)();
- * ```
+ * * `extern int (*W_rand_fun)()`
  *
  * The function that will be used to generate random numbers for the
  * `RND()` built-in function. The default will just use `rand()` from
@@ -198,17 +199,16 @@ extern int w_debug_info;
 extern int (*W_rand_fun)();
 
 /**
- * # API functions
+ * API functions
+ * -------------
  *
- * ## Output functions
+ * ### Output functions
  *
- * ```c
- * typedef void (*W_output_fun)(const char *);
- * extern W_output_fun w_print_fun;
- * extern W_output_fun w_error_fun;
- * int w_printf(const char *fmt, ...);
- * ```
- *
+ * * `typedef void (*W_output_fun)(const char *)`
+ * * `extern W_output_fun w_print_fun`
+ * * `extern W_output_fun w_error_fun`
+ * * `int w_printf(const char *fmt, ...)`
+ * 
  * `w_print_fun` is a pointer to a function that will be used for
  * printing text. `w_error_fun` is a pointer to a function that
  * will be used for error reporting.
@@ -230,7 +230,7 @@ extern W_output_fun w_error_fun;
 int w_printf(const char *fmt, ...);
 
 /**
- * ## Compiling scripts to bytecode
+ * ### Compiling scripts to bytecode
  *
  * * `int w_compile_string(W_bytecode *bc, const char *str)`
  * * `int w_compile_file(W_bytecode *bc, FILE *file)`
@@ -270,7 +270,7 @@ void w_show_info(W_bytecode *bc);
 void w_details();
 
 /**
- * ## Saving and loading bytecode
+ * ### Saving and loading bytecode
  *
  * * `int w_save_bytecode(const W_bytecode *bc, const char *filename)`
  * * `int w_load_bytecode(W_bytecode *bc, const char *filename)`
@@ -286,7 +286,7 @@ int w_save_bytecode(const W_bytecode *bc, const char *filename);
 int w_load_bytecode(W_bytecode *bc, const char *filename);
 
 /**
- * ## Executing a script
+ * ### Executing a script
  * These functions are used to execute the bytecode:
  *
  * * `int w_init_runtime(W_runtime *rt, W_bytecode *bc)`
@@ -336,7 +336,7 @@ const unsigned char *w_get_ram(W_runtime *rt, w_ptr *size);
 void w_set_ram(W_runtime *rt, const unsigned char *ram, w_ptr size);
 
 /**
- * ## Calling procs in a script
+ * ### Calling procs in a script
  *
  * * `typedef struct W_caller W_caller`
  * * `int w_start_call(W_runtime *rt, const char *proc, W_caller *caller)`
@@ -392,7 +392,7 @@ int w_call(W_runtime *rt, const char *proc, const char *argspec, ...);
 int w_calla(W_runtime *rt, const char *proc, int argc, W_value *argv);
 
 /**
- * ## Manipulating variables in the interpreter
+ * ### Manipulating variables in the interpreter
  *
  * * `int w_value_cmp(W_runtime *rt, const W_value *p, const W_value *q)`
  *
@@ -400,7 +400,7 @@ int w_calla(W_runtime *rt, const char *proc, int argc, W_value *argv);
  * values are the same, a positive integer if `a` comes _after_ `b` and a negative integer
  * if `a` comes _before_ `b`
  *
- * ### Getting variables from the interpreter
+ * #### Getting variables from the interpreter
  *
  * These functions searches the runtime `rt` for a global variable named `name`:
  *
@@ -427,7 +427,7 @@ const char *w_get_variable_string(W_runtime *rt, const char *name);
 w_int w_get_variable_number(W_runtime *rt, const char *name);
 
 /**
- * ###  Setting variables in the interprter
+ * ####  Setting variables in the interprter
  *
  * These functions are used to set the value of a variable named `name` in a runtime:
  *
@@ -454,7 +454,8 @@ int w_set_variable_string(W_runtime *rt, const char *name, const char *str);
 int w_set_variable_number(W_runtime *rt, const char *name, w_int num);
 
 /**
- * ## Adding functions to the interpreter
+ * ### Adding functions to the interpreter
+ *
  * These functions can be used to add _built-in functions_ to the interpreter that
  * can be called from scripts:
  *
@@ -487,7 +488,7 @@ int w_add_function(const char *name, W_function fun);
 void w_init_stdlib(void);
 
 /**
- * ### Getting function arguments
+ * #### Getting function arguments
  *
  * * `const char *w_as_string_cvrt(W_runtime *rt, const W_value *val)`
  * * `const char *w_as_string(W_runtime *rt, W_value *val)`
@@ -512,7 +513,7 @@ const char *w_as_string(W_runtime *rt, const W_value *val);
 w_int w_as_number(W_runtime *rt, const W_value *val);
 
 /**
- * ### Checking types
+ * #### Checking types
  *
  * * `int w_is_string(W_value *val)`
  * * `int w_is_number(W_value *val)`
@@ -548,7 +549,8 @@ W_value *w_dict_get(W_runtime *rt, const char *key);
 int w_dict_set(W_runtime *rt, const char *key);
 
 /**
- * ### Setting the return value
+ * #### Setting the return value
+ *
  * The return value of functions is stored in a variable at
  * position 0. The functions in this section can be used to
  * manipulate that variable.
@@ -580,7 +582,8 @@ char *w_return_alloc(W_runtime *rt, unsigned int len);
 W_value *w_get_return(W_runtime *rt);
 
 /**
- * ### Handling errors
+ * #### Handling errors
+ *
  * Built-in functions can use these functions to handle errors:
  *
  * * `int w_error(const char *fmt, ...)`
@@ -593,7 +596,7 @@ W_value *w_get_return(W_runtime *rt);
  * was compiled without debug information (see `w_debug_info` above).
  *
  * An error in a built-in function is typically handled by this pattern:
- * ```c
+ * ```
  * if(error_occurred)
  *     return w_error("%u: some error message", w_current_line(rt));
  * ```

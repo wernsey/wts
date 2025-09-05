@@ -7,11 +7,11 @@ WTS - What The Script!?
 /**
  * # TODOs and Ideas
  *
- *  [x] Short-circuiting on the `AND` and `OR` operations...
+ *  -[x] Short-circuiting on the `AND` and `OR` operations...
  *      * `A AND B` is equivalent to `!A ? A : B`
  *      * `A OR B` is equivalent to `A ? A : B`
  *      [x] If we have special variants of the JZ and JNZ then we can have more efficient bytecode.
- *  [x] Short-circuiting exposed an issue with the _truthiness_ of strings:
+ *  -[x] Short-circuiting exposed an issue with the _truthiness_ of strings:
  *      * You'd expect `Q="value"` followed by `Q=Q OR "default"` to result in `Q` being `"value"`,
  *        but the _JNZ_-family of instuctions do a `atoi("value")` internally, resulting in the
  *        branch being taken.
@@ -25,38 +25,56 @@ WTS - What The Script!?
  *      * According to [Wikipedia](https://en.wikipedia.org/wiki/Truth_value#Computing), Python
  *        treats empty containers (`[]` and `{}`) as false as well, which aligns more with my thinking
  *        * Here's more info about [truthiness in Python](https://www.freecodecamp.org/news/truthy-and-falsy-values-in-python/)
- *  [x] Replace the expression parser with a Pratt parser
- *  [x] I'm starting to regret making linefeeds significant.
+ *  -[x] Replace the expression parser with a Pratt parser
+ *  -[x] I'm starting to regret making linefeeds significant.
  *      * I'm experimenting with making statements' handling of semicolons more like [PL/0](https://en.wikipedia.org/wiki/PL/0)'s
  *      * The PL/0 syntax makes it tempting to implement a more C-like (or an Awk-like) syntax
  *        by replacing `BEGIN` and `END` with `{` and `}`...
- *  [ ] Need some other C API functions to manipulate arrays and dicts.
+ *  -[ ] Need some other C API functions to manipulate arrays and dicts.
  *      * I think the best way would be to get the array/dict to the top of the stack,
  *        retrieve it as a `W_value` pointer, and then manipulate it from there.
- *  [ ] The API documentation as a whole needs some TLC
- *     [ ] Lots of stuff still undocumented.
- *     [ ] The documentation in **wts.h** is really disorganised.
+ *  -[ ] The API documentation as a whole needs some TLC
+ *     -[ ] Lots of stuff still undocumented.
+ *     -[ ] The documentation in **wts.h** is really disorganised.
  *         For example: `w_dim()` and `w_dict()` are related to `w_push_string()` and `w_push_number()`,
  *         but the declarations are all over **wts.h**
- *     [ ] I really should use my own **d.awk** script instead of Markdeep
+ *     -[ ] I really should use my own **d.awk** script instead of Markdeep
  *  * Ideas for more built-in functions:
- *      [x] A `TYPEOF(x)` function that returns "string", "number", "array" or "dict"
+ *      -[x] A `TYPEOF(x)` function that returns "string", "number", "array" or "dict"
  *      * `JOIN(array, [delim])` that returns a string of the array elements joined together...
  *      * ...and a `SPLIT(string, [delim])` function that splits a string at delimeters into an array.
- *      * Someting akin to SQL's `COALESCE()` function?
- *  [ ] API functions that rely on `FILE*` arguments should be reconsidered so
+ *      * Someting akin to SQL's `COALESCE()` and `IFNULL()`/`NVL()` functions to complement `IIF()`
+ *      * More array functions: `PUSH()`, `POP()`, `HEAD()` and `TAIL()`
+ *        * I thought `POP()` and `HEAD()` could be be the same, but `POP()` will modify the passed
+ *          array, while `HEAD()` won't.
+ *        * JavaScript has plenty of other [Array functions][js-array] you can look at for inspiration,
+ *          but these will suffice for now
+ *      * It is tempting to add `MAP()`, `REDUCE()` and `FILTER()` functions, but the lack of first-order
+ *        functions will make the syntax a bit unwieldy. It will have to look something along these lines
+ *        `B = FILTER(A, @filter_fun)`, but the `@` operator is already a kludge.
+ *      * A `KEYS()` function for dicts that returns an array.
+ *        * In JavaScript, Arrays also have a `keys()` function that just returns `[0,1,2,...]`.
+ *          It might be useful for my `KEYS()` function to behave the same way.
+ *  -[ ] API functions that rely on `FILE*` arguments should be reconsidered so
  *      that it could be used where filesystems are unavailable:
  *      * There ought to be variants of the `w_save_bytecode()` and `w_load_bytecode()`
  *        that take custom output functions so that you're not limited to where you can
  *        write and read the bytecode to.
  *      * I've considered [_frobbing_][memfrob] the string constants in the saved bytecode,
- *        but it seems superfluous
- *  [ ] I wonder how difficult it could be to turn into an [Actually Portable Executable][ape].
+ *        but it seems superfluous.
+ *  -[ ] I toyed with the idea of having "Multi-dimensional" arrays similar to how Awk does it.
+ *     * Here's the relevant section in the [gawk manual](https://www.gnu.org/software/gawk/manual/html_node/Multidimensional.html)
+ *     * In Awk, `A[4,5]` is just syntactic sugar for `A[4 "\034" 5]`. "\034" is aka 0x1C, the ASCII `file separator` character.
+ *     * The thing is that WTS already has a concept of an array and you can have arrays of arrays
+ *       and besides, this feature will have to be implemented on dicts, so it doesn't really make sense here.
+ *     * Still, it might be worth considering if you're ever to use dicts as sparse arrays.
+ *  -[ ] I wonder how difficult it could be to turn into an [Actually Portable Executable][ape].
  *      See also [cosmopolitan][]
  *
  * [ape]: https://justine.lol/ape.html
  * [cosmopolitan]: https://github.com/jart/cosmopolitan
  * [memfrob]: https://linux.die.net/man/3/memfrob
+ * [js-array]: https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Array
  */
 
 #ifdef _MSC_VER
@@ -861,6 +879,7 @@ static int parse_literal(Parser *parser);
  * program = { ( proc | stmt ) ';' } EOF
  *
  * proc = "proc" ID ['(' ID { ',' ID } ')'] stmt
+ * ```
  */
 
 static int parse_program(Parser *parser) {
@@ -970,6 +989,9 @@ static void fix_breaks_and_continues(Parser *parser, w_ptr bdest, w_ptr cdest) {
 }
 
 /**
+ * Statements:
+ *
+ * ```
  * stmt = ID [ "[" expr "]" ] "=" expr
  *      | FUNCTION [ ["("] args [")"] ]
  *      | "local" ID { "," ID }
@@ -990,6 +1012,7 @@ static void fix_breaks_and_continues(Parser *parser, w_ptr bdest, w_ptr cdest) {
  *      | "continue"
  *
  * args =  expr { "," expr }
+ * ```
  */
 static int parse_stmt(Parser *parser) {
     w_ptr a = 0, a2;
@@ -1345,6 +1368,9 @@ noargs_2:
 /* Pratt Parser for expressions */
 
 /**
+ * Expressions:
+ *
+ * ```
  * expr = literal
  *      | array
  *      | dictonary
@@ -1364,6 +1390,7 @@ noargs_2:
  * dictionary = "{" key ":" expr { "," key ":" expr} ] "}"
  *
  * key = INT | STRING
+ * ```
  */
 static int pr_prec(int t);
 static int expression(Parser *parser, int rbp);
@@ -1675,10 +1702,6 @@ static int parse_literal(Parser *parser) {
     next_sym(parser);
     return nud_literal(parser, t);
 }
-
-/**
- * ```
- */
 
 static w_ptr bc_c_alloc(W_bytecode *bc, w_ptr size) {
     w_ptr ptr = bc->romsize;
@@ -4434,10 +4457,6 @@ static int bif_iif(W_runtime *rt, int argc, W_value *argv) {
         return w_return_val(rt, &argv[2]);
 }
 
-/*
-    TODO: Perhaps, SQL-like COALESCE() and IFNULL() functions to complement IIF()
-*/
-
 /**
  * `YIELD()`
  * :   Yields the interpreter.
@@ -5038,7 +5057,7 @@ static int bif_gc(W_runtime *rt, int argc, W_value *argv) {
  * :   Sets a global variable named `varname` to `value`.
  *
  *     For example, `VSET("var", "a value")` has the same effect as
- *     `var = "a value"`, though with a slight performance penalty.
+ *     `var = "a value"`, though with a slight performance overhead.
  */
 static int bif_vset(W_runtime *rt, int argc, W_value *argv) {
     const char *name;
@@ -5059,7 +5078,7 @@ static int bif_vset(W_runtime *rt, int argc, W_value *argv) {
  * :   Retrieves the value of a global variable named `varname`.
  *
  *     For example, `PRINT VGET("var")` has the same effect as
- *     `PRINT var`, though with a slight performance penalty.
+ *     `PRINT var`, though with a slight performance overhead.
  *
  *     It returns "" if the variable is not defined.
  */
@@ -5076,13 +5095,13 @@ static int bif_vget(W_runtime *rt, int argc, W_value *argv) {
 }
 
 /**
- * !!! note:
- *     WTS provides the `@` operator as syntactic sugar to _stringify_ an identifier for
- *     use with functions like `CALL()`, `VSET()` and `VGET()`: The expression `@variable`
- *     is equivalent to `"variable"`, so one can use, for example, `VGET(@variable)`
- *     rather than `VGET("variable")`.
- *
- *     (It only works with variables in the global scope)
+ * > [!NOTE]
+ * > WTS provides the `@` operator as syntactic sugar to _stringify_ an identifier for
+ * > use with functions like `CALL()`, `VSET()` and `VGET()`: The expression `@variable`
+ * > is equivalent to `"variable"`, so one can use, for example, `VGET(@variable)`
+ * > rather than `VGET("variable")`.
+ * > 
+ * > (It only works with variables in the global scope)
  */
 
 void w_init_stdlib() {

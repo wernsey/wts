@@ -1,8 +1,7 @@
 CC ?= gcc
+AWK ?= awk
 
 EXECUTABLE ?= wts
-
-thisfile = $(word $(words $(MAKEFILE_LIST)),$(MAKEFILE_LIST))
 
 CFLAGS=-Wall -Wextra -pedantic -I include
 #CFLAGS += -std=c89
@@ -11,6 +10,8 @@ LDFLAGS=
 # Add your source files here:
 SOURCES=src/wts.c src/main.c src/io.c
 OBJECTS=$(SOURCES:src/%.c=%.o)
+
+.SILENT:
 
 ifeq ($(OS),Windows_NT)
   EXECUTABLE:=$(EXECUTABLE).exe
@@ -29,33 +30,33 @@ endif
 all: $(EXECUTABLE) docs ## Builds the executable and docs
 
 debug: ## Builds a debug version
-	@make -f $(thisfile) $(MAKEFLAGS) BUILD=debug --no-print-directory
+	$(MAKE) BUILD=debug --no-print-directory
 
 $(EXECUTABLE): $(OBJECTS)
+	echo $@
 	$(CC) $(LDFLAGS) $(OBJECTS) -o $@
 
 %.o: src/%.c
+	echo $@
 	$(CC) $(CFLAGS) -c $< -o $@
 
+# run `make deps` to update this list
 wts.o: src/wts.c include/wts.h
 main.o: src/main.c include/wts.h
 io.o: src/io.c include/wts.h include/seqio.h
 
-docs: docs.md.html ## Generates documentation
-
-docs.md.html : include/wts.h src/wts.c src/main.c src/io.c
-	@echo $@
-	@echo '<meta charset="utf-8">' > $@
-	@awk '/\/\*\*/{sub(/\/\*\*[[:space:]]*/,"");incomment=1} incomment && /\*\//{incomment=0;sub(/[[:space:]]*\*\/.*/,"");print} incomment && /^[[:space:]]*\*/{sub(/^[[:space:]]*\*[[:space:]]?/,""); print}' $^ >> $@
-	@echo '<!-- Markdeep: --><style class="fallback">body{visibility:hidden;white-space:pre;font-family:monospace}</style>' >> $@
-	@echo '<script>markdeepOptions={tocStyle:"auto"};</script>' >> $@
-	@echo '<script src="https://morgan3d.github.io/markdeep/latest/markdeep.min.js" charset="utf-8"></script>' >> $@
-	@echo '<script>window.alreadyProcessedMarkdeep||(document.body.style.visibility="visible")</script>' >> $@
-
-.PHONY : clean deps fixdos split help
-
 deps: ## Generates a list of dependencies for the Makefile
 	$(CC) -MM -I include $(SOURCES)
+	
+docs: wts.html ## Generates documentation
+
+wts.html : extra/d.awk include/wts.h src/wts.c src/main.c src/io.c 
+	echo $@
+	$(AWK) -f extra/d.awk $(filter-out extra/d.awk, $^) > $@
+
+# Eh, you don't actually need the filter-out above ^^^
+
+.PHONY : clean deps fixdos split help
 
 # The DOS compiler has a lot of trouble with
 # \n line endings, so this target fixes those
@@ -71,7 +72,7 @@ splits:
 
 clean:
 	-rm -f *.o $(EXECUTABLE)
-	-rm -f docs.md.html
+	-rm -f wts.html
 	-rm -rf splits
 
 help: ## Displays this help message
