@@ -1,16 +1,16 @@
 # This is a comment
 
-# Calling a built-in procedure
+# Calling a built-in function
 PRINT("Hello World");
 
-# The parenthesis are optional if you call a procedure
+# The parenthesis are optional if you call a function
 # at the statement level, so this is equivalent:
 PRINT "Hello World";
 
 # Just be careful: The parenthesis are required at
 # the expression level.
 
-PRINT "`IF` statements";
+PRINT "`IF` statements:";
 
 A = input("Input a number:");
 
@@ -27,10 +27,9 @@ ELSE IF A = 3 THEN
 ELSE
     PRINT "Something else..";
 
-IF A = 4 then print "A is four";
+IF A = 4 THEN PRINT "A is four";
 
-# You can use an `ELSE` in the shorter form...
-IF A = 5 then print "It is five" ELSE print "it is not five";
+IF A = 5 THEN PRINT "It is five" ELSE PRINT "it is not five";
 
 PRINT "`WHILE..WEND` loop:";
 A = 1;
@@ -80,8 +79,11 @@ FOR I = 20 DOWNTO 8 STEP -4
 PRINT "Simple form:";
 FOR I = 1 TO 5 PRINT "I is", I;
 
+# Arrays are indexed from 1
 PRINT "`FOR..IN array` loop:";
+
 A = [23, 32, 12, 63, 58, 14, 87, 42, 36, 95];
+
 FOR I IN A
 BEGIN
     IF A[I] = 12 then continue;
@@ -93,7 +95,9 @@ PRINT "Simple form:";
 FOR I IN A PRINT A[I];
 
 PRINT "`FOR..IN dict` loop:";
+
 A = { "one":1, "two":2, "three":3, "four":4, "five":5, "six":6 };
+
 FOR K IN A
 BEGIN
     #if k = "six" then continue;
@@ -104,6 +108,7 @@ END;
 PRINT "Simple form:";
 FOR K IN A PRINT K, A[K];
 
+# FIXME: The 1,2,3 options don't seem to work on Amiga anymore.
 PRINT "`SELECT` statement (type 'exit' to quit):";
 DO
 SELECT INPUT()
@@ -128,17 +133,17 @@ SELECT INPUT()
 END
 LOOP;
 
-# Declaring a procedure:
-proc fac(X)
+# Declaring a function:
+def fac(X)
 begin
     if x <= 1 then return 1;
     return X * fac(X-1)
 end;
 
 # shorter version with one statement:
-proc sqr(X) return X*X;
+def sqr(X) return X*X;
 
-# Calling a procedure:
+# Calling a function:
 print "fac(6) = ", fac(6);
 print "sqr(12) = ", sqr(12);
 

@@ -1,0 +1,19 @@
+s = "foozle bar  baz fred";
+A = split(s);
+
+B = split("foozle;bar;;baz;fred;", ";");
+
+C = join(A, ':');
+
+x = [];
+
+D = {"XXX":"YYY", "bar": 5 + 5 * 5, 123 : 456,
+    "child": {"a key":"A value", "b key" : "B value"}, 1:2, 2:3, 3:4,
+    "array": [10,20,30,40,50]};
+
+k = KEYS(D);
+q = KEYS(A);
+
+for i in D print(i);
+
+print("done");

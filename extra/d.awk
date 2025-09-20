@@ -28,7 +28,7 @@
 # - `-vCss=n` with n either 0 to disable CSS or 1 to enable; Default = 1
 # - `-vTopLinks=1` to have links to the top of the doc next to headers.
 # - `-vMaxWidth=1080px` specifies the Maximum width of the HTML output.
-# - `-vPretty=0` disable syntax highlighting with Google's [code prettify][].
+# - `-vHighlight=0` disable syntax highlighting with [highlight.js][].
 # - `-vMermaid=0` disable [Mermaid][] diagrams.
 # - `-vMathjax=0` disable [MathJax][] mathematical rendering.
 # - `-vHideToCLevel=n` specifies the level of the ToC that should be collapsed by default.
@@ -50,7 +50,7 @@
 # or `-W traditional` settings with Gawk.
 # Mawk v1.3.4 worked correctly but v1.3.3 choked on it.
 #
-# [code prettify]: https://github.com/google/code-prettify
+# [highlight.js]: https://highlightjs.org/
 # [Mermaid]: https://github.com/mermaid-js/mermaid
 # [MathJax]: https://www.mathjax.org/
 # [github-tables]: https://github.com/adam-p/markdown-here/wiki/Markdown-Cheatsheet#tables
@@ -111,10 +111,9 @@
 BEGIN {
 
     # Configuration options
-    if(Title== "") Title = "Documentation";
     if(Css== "") Css = 1;
 
-    if(Pretty== "") Pretty = 1;
+    if(Highlight== "") Highlight = 1;
     if(Mermaid== "") Mermaid = 1;
     if(MermaidTheme== "") MermaidTheme = "neutral";
     if(Mathjax=="") Mathjax = 1;
@@ -132,101 +131,79 @@ BEGIN {
     # disable them here, and use <dl> <dt> and <dd> tags instead
     if(DefLists=="") DefLists = 1;
 
-    Mode = (Clean)?"p":"none";
+    Mode = "p";
     ToC = ""; ToCLevel = 1;
-    CSS = init_css(Css);
     for(i = 0; i < 128; i++)
         _ord[sprintf("%c", i)] = i;
     srand();
 
     # Allowed HTML tags:
     HTML_tags = "^/?(a|abbr|b|blockquote|br|caption|cite|code|col|colgroup|column|dd|del|details|div|dl|dt|em|figcaption|figure|h[[:digit:]]+|hr|i|img|ins|li|mark|ol|p|pre|q|s|samp|small|span|strong|sub|summary|sup|table|tbody|td|tfoot|th|thead|tr|u|ul|var)$";
+
+    # Languages supported by the default highlight.js distribution:
+    # (They're the languages in the 'Common' section of this page: https://highlightjs.org/download)
+    split("bash c cpp csharp css diff go graphql ini java javascript json kotlin less lua makefile " \
+          "markdown objectivec perl php-template php plaintext python-repl python r ruby rust scss " \
+          "shell sql swift typescript vbnet wasm xml yaml", LangsCommon);
+
+    # Languages supported by highlight.js for which additional files are needed:
+    split("1c abnf accesslog actionscript ada angelscript apache applescript arcade arduino armasm " \
+        "asciidoc aspectj autohotkey autoit avrasm awk axapta basic bnf brainfuck cal capnproto " \
+        "ceylon clean clojure clojure-repl cmake coffeescript coq cos crmsh crystal csp d dart " \
+        "delphi django dns dockerfile dos dsconfig dts dust ebnf elixir elm erb erlang erlang-repl " \
+        "excel fix flix fortran fsharp gams gauss gcode gherkin glsl gml golo gradle groovy haml " \
+        "handlebars haskell haxe hsp http hy inform7 irpf90 isbl jboss-cli julia julia-repl lasso " \
+        "latex ldif leaf lisp livecodeserver livescript llvm lsl mathematica matlab maxima mel " \
+        "mercury mipsasm mizar mojolicious monkey moonscript n1ql nestedtext nginx nim nix " \
+        "node-repl nsis ocaml openscad oxygene parser3 pf pgsql pony powershell processing profile " \
+        "prolog properties protobuf puppet purebasic q qml reasonml rib roboconf routeros rsl " \
+        "ruleslanguage sas scala scheme scilab smali smalltalk sml sqf stan stata step21 stylus " \
+        "subunit taggerscript tap tcl thrift tp twig vala vbscript vbscript-html verilog vhdl vim " \
+        "wren x86asm xl xquery zephir", LangsExtra);
 }
 
 !Clean && !Multi && /\/\*\*/    {
-    Mode = "p";
-    sub(/^.*\/\*\*/,"");
-    if(match($0,/\*\//)) {
-        sub(/\*\/.*/,"");
-        Out = Out filter($0);
-        Out = Out tag(Mode, scrub(Buf));
-        Buf = "";
-        Prev = "";
-    } else {
-        Out = Out filter($0);
-        Multi = 1;
-    }
-}
-
-Multi && /\*\// {
-    gsub(/\*\/.*$/,"");
-    if(match($0, /^[[:space:]]*\*/))
-        Out = Out filter(substr($0, RSTART+RLENGTH));
-    if(Mode == "ul" || Mode == "ol") {
-        while(ListLevel > 1)
-            Buf = Buf "\n</" Open[ListLevel--] ">";
-        Out = Out tag(Mode, Buf "\n");
-    } else if(Mode == "pre") {
-        Out = Out end_pre(Buf);
-    } else if(Mode == "table") {
-        Out = Out end_table();
-    } else if(Mode == "blockquote") {
-        Out = Out end_blockquote(Buf);
-    } else if(Mode == "dl") {
-        Out = Out end_dl(Buf);
-        pop();
-        if(Dl0) Out = Out filter(Dl0);
-    } else {
-        Buf = trim(scrub(Buf));
-        if(Buf)
-            Out = Out tag(Mode, Buf);
-    }
-    Mode = "none";
-    Multi = 0;
-    Buf = "";
-    Prev = "";
+    sub(/^.*\/\*/,"");
+    Multi = 1;
 }
 Multi {
+    if(match($0, /\*\//)) {
+        gsub(/\*\/.*$/,"");
+        Multi = 0;
+    }
     gsub(/\r/, "", $0);
-    if(match($0,/[[:graph:]]/) && substr($0,RSTART,1)!="*")
-        next;
-    gsub(/^[[:space:]]*\*/, "", $0);
+
+    gsub(/^[[:space:]]+/,"",$0);
+    if(substr($0,1,1)=="*") {
+        Out = Out filter(substr($0,2));
+    } else if(!Multi) {
+        # Pretend there's a blank line at the end of a comment...
+        Out = Out filter("");
+    }
 }
-Multi { Out = Out filter($0); }
 
 # These are the rules for `///` single-line comments:
 Single && $0 !~ /\/\/\// {
-    if(Mode == "ul" || Mode == "ol") {
-        while(ListLevel > 1)
-            Buf = Buf "\n</" Open[ListLevel--] ">";
-        Out = Out tag(Mode, Buf "\n");
-    } else {
-        Buf = trim(scrub(Buf));
-        if(Buf)
-            Out = Out tag(Mode, Buf);
-    }
-    Mode = "none";
+    Out = Out filter("");
     Single = 0;
-    Buf = "";
-    Prev = "";
-}
-Single && /\/\/\// {
-    sub(/.*\/\/\//,"");
-    Out = Out filter($0);
 }
 !Clean && !Single && !Multi && /\/\/\// {
-    sub(/.*\/\/\//,"");
     Single = 1;
     Mode = "p";
-    Out = Out filter($0);
+}
+Single && /\/\/\// {
+    st = substr($0, match($0, /\/\/\//) + 3);
+    Out = Out filter(st);
 }
 
 Clean {
     Out = Out filter($0);
 }
 
-END {
+!Title { Title = FILENAME; }
 
+END {
+    if(Title == "-") Title = "Documentation";
     if(Mode == "ul" || Mode == "ol") {
         while(ListLevel > 1)
             Buf = Buf "\n</" Open[ListLevel--] ">";
@@ -240,50 +217,22 @@ END {
     } else if(Mode == "dl") {
         Out = Out end_dl(Buf);
         pop();
-        if(Dl0) Out = Out filter(Dl0);
+        if(Dl_line) Out = Out filter(Dl_line);
     } else {
         Buf = trim(scrub(Buf));
         if(Buf)
             Out = Out tag(Mode, Buf);
     }
-
+	
     print "<!DOCTYPE html>\n<html lang=\"" Lang "\"><head>"
     print "<meta http-equiv=\"Content-Type\" content=\"text/html; charset=utf-8\">";
     print "<title>" Title "</title>";
     if(StyleSheet)
         print "<link rel=\"stylesheet\" href=\"" StyleSheet "\">";
-    else {
-        if(Pretty && HasPretty) {
-            CSS = CSS "\nbody {--str:#a636d8;--kwd:#4646ff;--com:#56a656;--lit:#e05e10;--typ:#0222ce;--pun:#595959;}\n"\
-                "@media screen { body.dark-theme {--str:#eb28df;--kwd:#f7d689;--com:#267b26;--lit: #ff8181;--typ:#228dff;--pun: #EEE;} }\n"\
-                "@media screen (prefers-color-scheme: dark) {\n"\
-                "  body.light-theme {--str:#a636d8;--kwd:#4646ff;--com:#56a656;--lit:#e05e10;--typ:#0222ce;--pun:#595959;}\n"\
-                "  body {--str:#eb28df;--kwd:#f7d689;--com:#267b26;--lit: #ff8181;--typ:#228dff;--pun: #EEE;}\n"\
-                "}\n"\
-                ".com { color:var(--com); } /* comment */\n"\
-                ".kwd, .tag { color:var(--kwd); } /* keyword, markup tag */\n"\
-                ".typ, .atn { color:var(--typ); } /* type name, html/xml attribute name */\n"\
-                ".str, .atv { color:var(--str); } /* string literal, html/xml attribute value */\n"\
-                ".lit, .dec, .var { color:var(--lit); } /* literal */\n"\
-                ".pun, .opn, .clo { color:var(--pun); } /* punctuation */\n"\
-                ".pln { color:var(--alt-color); } /* plain text */\n"\
-                "@media print, projection {\n"\
-                "  .com { font-style: italic }\n"\
-                "  .kwd, .typ, .tag { font-weight: bold }\n"\
-                "}";
-        }
-        print "<style><!--\n" CSS "\n" \
-        ".print-only {display:none}\n"\
-        "@media print {\n"\
-        "  .no-print { display: none !important;}\n"\
-        "  .print-only {display:block;}\n" \
-        "  code {font-size: smaller;}\n"\
-        "  pre {overflow-x: clip !important;}\n"\
-        "}\n"\
-        "--></style>";
-    }
-    if(ToC && match(Out, /!\[toc[-+]?\]/))
-        print "<script><!--\n" \
+    else if(Css)
+        print "<style>\n" make_css() "\n</style>";
+    if(ToC && match(Out, /!\[toc[-+]?\]/)) {
+        print "<script>\n" \
             "function toggle_toc(n) {\n" \
             "    var toc=document.getElementById('table-of-contents-' + n);\n" \
             "    var btn=document.getElementById('btn-text-' + n);\n" \
@@ -298,14 +247,12 @@ END {
             "        btn.innerHTML=(toc.style.display=='none')?'&#x25BA;':'&#x25BC;';\n" \
             "    }\n" \
             "}\n" \
-            "//-->\n</script>";
-    if(Pretty && HasPretty) {
-        print "</head><body onload=\"PR.prettyPrint()\">";
-    } else {
-        print "</head><body>";
+            "</script>";
     }
+    print "</head><body>";
 
-    print "<a class=\"dark-toggle no-print\">\n" svg("moon", "", 12) "\n&nbsp;Toggle Dark Mode</a>\n";
+    if(Css)
+        print "<a class=\"dark-toggle no-print\">\n" svg("moon", "", 12) "\n&nbsp;Toggle Dark Mode</a>\n";
 
     if(Out) {
         Out = fix_footnotes(Out);
@@ -322,6 +269,7 @@ END {
 
     print "<script>\n"\
     "(() => {\n" \
+    "  let currentTheme = () => (!prefersDarkScheme.matches && !document.body.classList.contains('dark-theme')) || (prefersDarkScheme.matches && document.body.classList.contains('light-theme')) ? 'light' : 'dark';\n"\
     "  const prefersDarkScheme = window.matchMedia('(prefers-color-scheme: dark)');\n" \
     "  document.querySelector('.dark-toggle').addEventListener('click', function () {\n" \
     "    document.body.classList.toggle(prefersDarkScheme.matches ? 'light-theme' : 'dark-theme');\n" \
@@ -335,26 +283,65 @@ END {
     "      await navigator.clipboard.writeText(code);          \n" \
     "      let msg = elem.querySelector('.code-message');\n" \
     "      msg.classList.remove('hidden');\n" \
-    "      setTimeout(()=>msg.classList.add('hidden'), 500);           \n" \
+    "      setTimeout(()=>msg.classList.add('hidden'), 500);\n" \
     "    } catch (error) {\n" \
     "      console.error(error.message);\n" \
     "    }\n" \
     "  };\n" \
     "  document.querySelectorAll('.code-button').forEach(b => b.addEventListener('click', copyCode));\n" \
-    "})();\n" \
-    "</script>";
+    "})();\n</script>";
 
-    if(Pretty && HasPretty) {
-        print "<script src=\"https://cdn.jsdelivr.net/gh/google/code-prettify@master/loader/prettify.js\"></script>";
+    if(Highlight && HasHighlight) {
+        tp++;
+        print "<script src=\"https://cdn.jsdelivr.net/gh/highlightjs/cdn-release@11.11.1/build/highlight.min.js\"></script>";
+        for(lang in AdditionalLangs) {
+            print "<script src=\"https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.11.1/languages/" lang ".min.js\"></script>";
+        }
+        print "<script>hljs.configure({cssSelector:'pre code.highlight'});hljs.highlightAll();</script>";
     }
     if(Mermaid && HasMermaid) {
+        tp++;
         print "<script src=\"https://cdn.jsdelivr.net/npm/mermaid/dist/mermaid.min.js\"></script>";
         print "<script>mermaid.initialize({ startOnLoad: true, theme:'" MermaidTheme "'});</script>";
     }
     if(Mathjax && HasMathjax) {
+        tp++;
         print "<script>MathJax={tex:{inlineMath:[['$','$'],['\\\\(','\\\\)']]},svg:{fontCache:'global'}};</script>";
         print "<script src=\"https://cdn.jsdelivr.net/npm/mathjax@3/es5/tex-svg.js\" type=\"text/javascript\" id=\"MathJax-script\" async></script>";
     }
+
+    print "<details class=\"credits no-print\">";
+    print "<summary>d.awk</summary>";
+    print "<p>Documentation generated with <a href=\"https://github.com/wernsey/d.awk\">d.awk</a></p>";
+    if(tp) {
+        print "<p>Third party libraries:</p>";
+        print "<table style=\"border-collapse: collapse;\">";
+        print "<tr><th>Library</th><th>Author</th><th>License</th></tr>";
+        if(Highlight && HasHighlight) {
+            print "<tr>";
+            print "<td><a href=\"https://highlightjs.org/\">highlight.js</a></td>";
+            print "<td>Ivan Sagalaev and <a href=\"https://github.com/highlightjs/highlight.js/blob/main/CONTRIBUTORS.md\">contributors</a></td>";
+            print "<td><a href=\"https://raw.githubusercontent.com/highlightjs/highlight.js/refs/heads/main/LICENSE\">BSD 3-Clause</a></td>";
+            print "</tr>";
+        }
+        if(Mermaid && HasMermaid) {
+            print "<tr>";
+            print "<td><a href=\"https://mermaid.js.org/\">Mermaid</a></td>";
+            print "<td>Knut Sveidqvist and <a href=\"https://github.com/mermaid-js/mermaid/graphs/contributors\">contributors</a></td>";
+            print "<td><a href=\"https://raw.githubusercontent.com/mermaid-js/mermaid/refs/heads/develop/LICENSE\">MIT License</a></td>";
+            print "</tr>";
+        }
+        if(Mathjax && HasMathjax) {
+            print "<tr>";
+            print "<td><a href=\"https://www.mathjax.org/\">MathJax</a></td>";
+            print "<td>Davide P. Cervone and <a href=\"https://github.com/mathjax/MathJax-src/graphs/contributors\">contributors</a></td>";
+            print "<td><a href=\"https://raw.githubusercontent.com/mathjax/MathJax-src/refs/heads/master/LICENSE\">Apache 2.0</a></td>";
+            print "</tr>";
+        }
+        print "</table>";
+    }
+    print "</details>";
+
     print "</body></html>"
 }
 
@@ -474,8 +461,8 @@ function filter(st,       res,tmp, linkdesc, url, delim, edelim, name, def, plan
         } else if(DefLists && match(st, /^[[:space:]]*:/)) {
             res = "";
             Buf = Buf st "\n";
-            Dl=1;
-            Dl0 = "";
+            Dl_state=1;
+            Dl_line = "";
             push("dl");
         } else if(match(st, /^[[:space:]]*$/)) {
             if(trim(Buf)) {
@@ -491,7 +478,7 @@ function filter(st,       res,tmp, linkdesc, url, delim, edelim, name, def, plan
         else if(match(st, /^[[:space:]]*>/))
             Buf = Buf "\n" scrub(trim(substr(st, RSTART+RLENGTH)));
         else if(match(st, /^[[:space:]]*$/)) {
-            end_blockquote(Buf);
+            res = end_blockquote(Buf);
             pop();
             res = res filter(st);
         } else
@@ -547,46 +534,46 @@ function filter(st,       res,tmp, linkdesc, url, delim, edelim, name, def, plan
             }
         }
     } else if(Mode == "dl") {
-        if(Dl == 1) {
+        if(Dl_state == 1) {
             if(match(st, /^[[:space:]]*:/)) {
                 Buf = Buf "\n" st;
             } else if(match(st, /^[[:space:]]*$/)) {
                 Buf = Buf "\n";
-                Dl = 3;
+                Dl_state = 3;
             } else if(match(st, /^(   |\t)[[:space:]]+[^[:space:]]/)) {
                 Buf = Buf "\n" st;
             } else {
                 Buf = Buf "\n" st;
-                Dl = 2;
+                Dl_state = 2;
             }
-        } else if(Dl == 2) {
+        } else if(Dl_state == 2) {
             if(match(st, /^[[:space:]]*:/)) {
                 Buf = Buf "\n" st;
-                Dl = 1;
+                Dl_state = 1;
             } else {
                 res = end_dl(Buf);
                 pop();
                 res = res filter(st);
             }
-        } else if(Dl == 3) {
+        } else if(Dl_state == 3) {
             if(match(st, /^(   |\t)[[:space:]]+[^[:space:]]/)) {
                 Buf = Buf "\n" st;
-                Dl = 1;
+                Dl_state = 1;
             } else if(!match(st, /^[[:space:]]*$/)) {
-                Dl0 = Dl0 "\n" st;
-                Dl = 4;
+                Dl_line = Dl_line "\n" st;
+                Dl_state = 4;
             } else {
                 Buf = Buf "\n";
             }
-        } else if(Dl == 4) {
+        } else if(Dl_state == 4) {
             if(match(st, /^[[:space:]]*:/)) {
-                Buf = Buf "\n" Dl0 "\n" st;
-                Dl0 = "";
-                Dl = 1;
+                Buf = Buf "\n" Dl_line "\n" st;
+                Dl_line = "";
+                Dl_state = 1;
             } else {
                 res = end_dl(Buf);
                 pop();
-                res = res filterM(Dl0 "\n" st);
+                res = res filterM(Dl_line "\n" st);
             }
         }
     }
@@ -843,7 +830,6 @@ function end_table(         r,c,t,a,s) {
     return tag("table", s, "class=\"da\"");
 }
 function end_pre(buffer,         res, plang, mmaid) {
-    res = "<!--\n" buffer "\n-->";
     if(length(trim(buffer)) > 0) {
         plang = ""; mmaid=0;
         if(match(Preterm, /^[[:space:]]*```+/)) {
@@ -852,20 +838,29 @@ function end_pre(buffer,         res, plang, mmaid) {
                 if(plang == "mermaid") {
                     mmaid = 1;
                     HasMermaid = 1;
-                } else {
-                    HasPretty = 1;
+                } else if(Highlight) {
+                    HasHighlight = 1;
                     if(plang == "auto")
-                        plang = "class=\"prettyprint\"";
-                    else
-                        plang = "class=\"prettyprint lang-" plang "\"";
+                        plang = "class=\"highlight\"";
+                    else {
+                        if(language_supported(plang)) {
+                            plang = "class=\"highlight language-" plang "\"";
+                        } else {
+                            plang = "class=\"nohighlight\"";
+                        }
+                    }
+                } else {
+                    plang = "class=\"nohighlight\"";
                 }
             }
         }
         if(mmaid && Mermaid)
             res = tag("div", buffer, "class=\"mermaid\"");
         else {
+            if(!plang) plang = "class=\"nohighlight\"";
             res = tag("pre", tag("code", escape(buffer), plang));
-            res = tag("div", tag("div", tag("span", "Copied","class=\"code-message hidden\"") tag("span", svg("copy") ,"class=\"code-button\""), "class=\"code-toolbar no-print\"") res, "class=\"code-block\"");
+            if(Css)
+                res = tag("div", tag("div", tag("span", "Copied","class=\"code-message hidden\"") tag("span", svg("copy") ,"class=\"code-button\""), "class=\"code-toolbar no-print\"") res, "class=\"code-block\"");
         }
     }
     return res;
@@ -881,7 +876,6 @@ function end_blockquote(buffer,        tmp) {
 }
 function end_dl(buffer,     n,i,dd,res) {
     gsub(/\n\n+/, "\n\n", buffer);
-    #res = "<!--\n" buffer "\n-->";
     n = split(trim(buffer), Dl_Rows, /\n/);
     for(i = 1; i <= n; i++) {
         if(match(Dl_Rows[i], /^[[:space:]]:[[:space:]]/)) {
@@ -891,9 +885,9 @@ function end_dl(buffer,     n,i,dd,res) {
         } else if(match(Dl_Rows[i], /^(   |\t)[[:space:]]+[^[:space:]]/)) {
             if(dd) {
                 dd = dd "\n" trim(Dl_Rows[i]);
-            } else {
+        } else {
                 res = res tag("dt", scrub(Dl_Rows[i]));
-            }
+        }
         } else if(match(Dl_Rows[i], /^$/)) {
             if(dd) dd = dd "</p><p>";
         } else {
@@ -1025,7 +1019,7 @@ function fix_footnotes(st,         r,p,n,i,d,fn,fc) {
     }
     for(i=1;i<=fc;i++)
         footnotes = footnotes "<li id=\"footnote-" i "\">" Footnote[footname[i]] \
-            "<a title=\"Return to Document\" class=\"footnote-back\" href=\"#footnote-pos-" i \
+            "<a title=\"Return to Document\" class=\"footnote-back no-print\" href=\"#footnote-pos-" i \
             "\">&nbsp;&nbsp;&#8630;&nbsp;Back</a></li>\n";
     return r st;
 }
@@ -1058,6 +1052,18 @@ function tag(t, body, attr) {
 function itag(t, body) {
     return "<" t ">" body "</" t ">";
 }
+function language_supported(lang) {
+    for(l in LangsCommon) {
+        if(LangsCommon[l] == lang) return 1;
+    }
+    for(l in LangsExtra) {
+        if(LangsExtra[l] == lang) {
+            AdditionalLangs[lang]++;
+            return 1;
+        }
+    }
+    return 0;
+}
 function obfuscate(e,     r,i,t,o) {
     for(i = 1; i <= length(e); i++) {
         t = substr(e,i,1);
@@ -1071,8 +1077,7 @@ function obfuscate(e,     r,i,t,o) {
     }
     return o;
 }
-function init_css(Css,             css,ss,hr,bg1,bg2,bg3,bg4,ff,fs,i,lt,dt,pt) {
-    if(Css == "0") return "";
+function make_css(             css,ss,hr,bg1,bg2,bg3,bg4,ff,fs,i,lt,dt,pt) {
 
     css["body"] = "color:var(--color);background:var(--background);font-family:%font-family%;font-size:%font-size%;line-height:1.5em;" \
                 "padding:1em 2em;width:80%;max-width:%maxwidth%;margin:0 auto;min-height:100%;float:none;";
@@ -1084,14 +1089,11 @@ function init_css(Css,             css,ss,hr,bg1,bg2,bg3,bg4,ff,fs,i,lt,dt,pt) {
     css["h3 a"] = "color:var(--heading);";
     css["h4,h5,h6"] = "padding:0.1em 0.1em;";
     css["h4 a,h5 a,h6 a"] = "color:var(--heading);";
-    css["h1,h2,h3,h4,h5,h6"] = "font-weight:bolder;line-height:1.2em;";
+    css["h1,h2,h3,h4,h5,h6"] = "font-weight:bolder;line-height:1.25em;";
     css["h4"] = "border-bottom:1px solid var(--heading)";
     css["p"] = "margin:0.5em 0.1em;"
     css["hr"] = "background:var(--color);height:1px;border:0;"
-    css["a.normal, a.toc"] = "color:var(--alt-color);";
-    #css["a.normal:visited"] = "color:var(--heading);";
-    #css["a.normal:active"] = "color:var(--heading);";
-    css["a.normal:hover, a.toc:hover"] = "color:var(--alt-color);";
+    css["a"] = "color:var(--alt-color);";
     css["a.top"] = "font-size:x-small;text-decoration:initial;float:right;";
     css["a.header svg"] = "opacity:0;";
     css["a.header:hover svg"] = "opacity:1;";
@@ -1101,11 +1103,11 @@ function init_css(Css,             css,ss,hr,bg1,bg2,bg3,bg4,ff,fs,i,lt,dt,pt) {
     css[".toc-button"] = "color:var(--alt-color);cursor:pointer;font-size:small;padding: 0.3em 0.5em 0.5em 0.5em;font-family:monospace;border-radius:3px;";
     css["a.toc-button:hover"] = "background:var(--alt-background);";
     css["a.footnote"] = "font-size:smaller;text-decoration:initial;";
-    css["a.footnote-back"] = "text-decoration:initial;font-size:x-small;";
+    css["a.footnote-back"] = "text-decoration:initial;font-size:x-small;font-style:italic;";
     css["strong,b"] = "color:var(--color)";
     css["code"] = "color:var(--alt-color);font-weight:bold;";
-    css["blockquote"] = "margin-left:1em;color:var(--alt-color);border-left:0.2em solid var(--alt-color);padding:0.25em 0.5em;overflow-x:auto;";
-    css["pre"] = "color:var(--alt-color);background:var(--alt-background);line-height:1.25em;margin:0.25em 0.5em;padding:0.75em;overflow-x:auto;";
+    css["blockquote"] = "margin: 0.25em 0.5em;color:var(--alt-color);border-left:0.2em solid var(--alt-color);padding:0.25em 0.5em;overflow-x:auto;";
+    css["pre:has(code.nohighlight)"] = "color:var(--alt-color);background:var(--alt-background);line-height:1.3em;margin:0.25em 0.5em;padding:1em;overflow-x:auto;";
     css["table.dawk-ex"] = "border-collapse:collapse;margin:0.5em;";
     css["th.dawk-ex,td.dawk-ex"] = "padding:0.5em 0.75em;border:1px solid var(--heading);";
     css["th.dawk-ex"] = "color:var(--heading);border:1px solid var(--heading);border-bottom:2px solid var(--heading);";
@@ -1128,6 +1130,8 @@ function init_css(Css,             css,ss,hr,bg1,bg2,bg3,bg4,ff,fs,i,lt,dt,pt) {
     css[".highlight"] = "color:var(--alt-color);background-color:var(--alt-background);";
     css["summary"] = "cursor:pointer;";
     css["ul.toc"] = "list-style-type:none;";
+    css["details.credits"] = "opacity: 0.7;font-size: xx-small; border-top: 1px solid var(--heading);margin-top: 4em;";
+    css["details.credits summary"] = "font-style: italic;";
 
     css["p.alert-head"] = "font-weight: bolder;";
     css["p.alert-head svg"] = "margin-right: 0.5em;";
@@ -1196,6 +1200,23 @@ function init_css(Css,             css,ss,hr,bg1,bg2,bg3,bg4,ff,fs,i,lt,dt,pt) {
         }
     }
 
+    if(Highlight && HasHighlight) {
+        css["pre code.hljs"] = "display:block;overflow-x: auto;padding: 1em;margin: 0.25em 0.5em -1.5em;";
+        css["code.hljs"] = "padding: 3px 5px; line-height:1.3em";
+        css[".hljs"] = "color: var(--alt-color);background: var(--alt-background)";
+        css[".hljs-comment,.hljs-quote"] = "color: var(--com);font-style: italic";
+        css[".hljs-doctag,.hljs-keyword,.hljs-formula"] = "color:var(--kwd);";
+        css[".hljs-section,.hljs-name,.hljs-selector-tag,.hljs-deletion,.hljs-subst"] = "color: var(--nam);";
+        css[".hljs-literal"] = "color: var(--lit);";
+        css[".hljs-string,.hljs-regexp,.hljs-addition,.hljs-attribute,.hljs-meta .hljs-string"] = "color: var(--str);";
+        css[".hljs-attr,.hljs-variable,.hljs-template-variable,.hljs-type,.hljs-selector-class,.hljs-selector-attr,.hljs-selector-pseudo,.hljs-number"] = "color: var(--var);";
+        css[".hljs-symbol,.hljs-bullet,.hljs-link,.hljs-meta,.hljs-selector-id,.hljs-title"] = "color: var(--sym);";
+        css[".hljs-built_in,.hljs-title.class_,.hljs-class .hljs-title"] = "color: var(--typ);";
+        css[".hljs-emphasis"] = "font-style: italic";
+        css[".hljs-strong"] = "font-weight: bold";
+        css[".hljs-link"] = "text-decoration: underline";
+    }
+
     # Font Family:
     ff = "sans-serif";
     fs = "11pt";
@@ -1203,9 +1224,19 @@ function init_css(Css,             css,ss,hr,bg1,bg2,bg3,bg4,ff,fs,i,lt,dt,pt) {
     for(i = 0; i<=255; i++)_hex[sprintf("%02X",i)]=i;
 
     # Light theme colors:
-    lt = "--color: #263053; --alt-color: #16174c; --heading: #2A437E; --background: #FDFDFD; --alt-background: #F9FAFF;";
+    lt = "--color: #263053; --alt-color: #383A42; --heading: #394970; --background: #FDFDFD; --alt-background: #FAFAFA;";
     # Dark theme colors:
-    dt = "--color: #E9ECFF; --alt-color: #9DAFE6; --heading: #6C89E8; --background: #13192B; --alt-background: #232A42;";
+    dt = "--color: #BABFDB; --alt-color: #ABB2BF; --heading: #919DC5; --background: #141825; --alt-background: #282C34;";
+
+    if(Highlight && HasHighlight) {
+        # Colors for the highlight.js syntax highlighting.
+        # They come from the Atom One Dark and Light themes by Daniel Gamage
+        # from the original highlight.js distribution:
+        # https://github.com/highlightjs/highlight.js/blob/main/src/styles/atom-one-dark.css
+        # https://github.com/highlightjs/highlight.js/blob/main/src/styles/atom-one-light.css
+        lt = lt "\n        --com:#a0a1a7;--kwd:#a626a4;--nam:#e45649;--lit:#0184bb;--str:#50a14f;--var:#986801;--sym:#4078f2;--typ:#c18401;";
+        dt = dt "\n        --com:#5c6370;--kwd:#c678dd;--nam:#e06c75;--lit:#56b6c2;--str:#98c379;--var:#d19a66;--sym:#61aeee;--typ:#e6c07b;";
+    }
 
     # Print theme: Same as light theme...
     pt = lt;
@@ -1221,7 +1252,16 @@ function init_css(Css,             css,ss,hr,bg1,bg2,bg3,bg4,ff,fs,i,lt,dt,pt) {
         "  }\n" \
         "}\n" \
         "@media print {\n" \
-        "  body  { " pt " }\n" \
+        "  body { " pt " }\n" \
+        "  pre code.highlight.hljs {overflow-x:hidden;}\n" \
+        "  pre code {font-size:smaller;}\n" \
+        "}\n" \
+        ".print-only {display:none}\n" \
+        "@media print {\n" \
+        "  .no-print {display: none !important;}\n" \
+        "  .print-only {display:initial;}\n" \
+        "  pre {overflow-x: clip !important;}\n" \
+        "  a {text-decoration: none;}\n" \
         "}";
 
     for(k in css)

@@ -1,12 +1,12 @@
 # Small test program to test the short-circuiting behaviour
 
-proc true()
+def true()
 begin
     print "true";
     return 1
 end;
 
-proc false()
+def false()
 begin
     print "false";
     return 0
@@ -45,7 +45,7 @@ X = INPUT() or "default";
 Print "X is", X;
 
 # Without short-circuiting, you'll get an error in the `print` call:
-proc error_on_0(x)
+def error_on_0(x)
 begin
     if not x then error("Zero");
     return "no error"

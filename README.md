@@ -1,4 +1,4 @@
-** WTS - What The Script!? **
+# WTS - What The Script!?
 
 A very simple scripting language for simple/old computers.
 
@@ -34,6 +34,16 @@ Run it like so: `wmake /f MAKEFILE.WAT`
 
 I've only used both under [DOSBox][].
 
+> [!WARNING]
+> If you have trouble compiling under DOS, it might be the case that
+> the line endings have been converted to carriage returns rather than
+> carriage return-linefeed pairs when the code was committed to git.
+>
+> `Makefile.gnu` has a `fixdos` target to convert carriage returns to
+> fix the line endings in the source files using the `unix2dos` program.
+>
+> Run `make -fMakefile.gnu fixdos` to fix it.
+
 [DOSBox]: http://www.dosbox.com
 
 ## Amiga
@@ -45,6 +55,11 @@ At some point it did compile natively in a Amiga 500 environment with Aztec C,
 based on instructions in [this video](https://youtu.be/UwKPB9Kz9rE), but that
 is now deprecated.
 
+> [!WARNING]
+> The `make -f makefile.vbcc debug` build doesn't work anymore. When I try to
+> run it in an emulated A500 there's a _stack overflow_ error. I suspect the
+> debug build makes the runtime's stack just too big.
+
 [VBCC]: http://sun.hasenbraten.de/vbcc/
 
 # Documentation
@@ -53,15 +68,12 @@ The default makefile has a `docs` target. Run `make docs` to generate
 `docs.md.html`.
 
 The makefile uses Awk to extract comments formatted like `/** comment */`
-from the source code, and then adds [Markdeep][] tags to the end of the
-file which will format the document when viewed in a browser.
-
-[Markdeep]: https://casual-effects.com/markdeep/
+from the source code, and then converts it to HTML.
 
 # See Also
 
-* [Sneklang](https://sneklang.org/) - _Python-inspired language for
-  embedded systems_ which is a more ambitious project than WTS.
+* [Sneklang](https://sneklang.org/) - _Python-inspired language for embedded systems_ which
+  is a more ambitious project than WTS.
 * [C Portability Lessons from Weird Machines][weird-machines] talks
   about some of the issues I encountered with the 68000 when I tried to
   port it to Amiga.

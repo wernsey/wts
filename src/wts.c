@@ -7,29 +7,6 @@ WTS - What The Script!?
 /**
  * # TODOs and Ideas
  *
- *  -[x] Short-circuiting on the `AND` and `OR` operations...
- *      * `A AND B` is equivalent to `!A ? A : B`
- *      * `A OR B` is equivalent to `A ? A : B`
- *      [x] If we have special variants of the JZ and JNZ then we can have more efficient bytecode.
- *  -[x] Short-circuiting exposed an issue with the _truthiness_ of strings:
- *      * You'd expect `Q="value"` followed by `Q=Q OR "default"` to result in `Q` being `"value"`,
- *        but the _JNZ_-family of instuctions do a `atoi("value")` internally, resulting in the
- *        branch being taken.
- *      * I should rather replace the `w_as_number()` call in those instructions with a new
- *        function `is_truthy()` that will consider `""` as false, and other strings as true.
- *      * What about a string `"0"`?
- *        * My first thought is that that's what the `NUM()` built-in function is for.
- *        * I then really need the `TYPEOF()` function as below.
- *      * This is how JavaScript defines [truthiness](https://developer.mozilla.org/en-US/docs/Glossary/Truthy)
- *        * Applying to WTS, only `0` and `""` would be considered false.
- *      * According to [Wikipedia](https://en.wikipedia.org/wiki/Truth_value#Computing), Python
- *        treats empty containers (`[]` and `{}`) as false as well, which aligns more with my thinking
- *        * Here's more info about [truthiness in Python](https://www.freecodecamp.org/news/truthy-and-falsy-values-in-python/)
- *  -[x] Replace the expression parser with a Pratt parser
- *  -[x] I'm starting to regret making linefeeds significant.
- *      * I'm experimenting with making statements' handling of semicolons more like [PL/0](https://en.wikipedia.org/wiki/PL/0)'s
- *      * The PL/0 syntax makes it tempting to implement a more C-like (or an Awk-like) syntax
- *        by replacing `BEGIN` and `END` with `{` and `}`...
  *  -[ ] Need some other C API functions to manipulate arrays and dicts.
  *      * I think the best way would be to get the array/dict to the top of the stack,
  *        retrieve it as a `W_value` pointer, and then manipulate it from there.
@@ -38,23 +15,25 @@ WTS - What The Script!?
  *     -[ ] The documentation in **wts.h** is really disorganised.
  *         For example: `w_dim()` and `w_dict()` are related to `w_push_string()` and `w_push_number()`,
  *         but the declarations are all over **wts.h**
- *     -[ ] I really should use my own **d.awk** script instead of Markdeep
  *  * Ideas for more built-in functions:
- *      -[x] A `TYPEOF(x)` function that returns "string", "number", "array" or "dict"
- *      * `JOIN(array, [delim])` that returns a string of the array elements joined together...
- *      * ...and a `SPLIT(string, [delim])` function that splits a string at delimeters into an array.
- *      * Someting akin to SQL's `COALESCE()` and `IFNULL()`/`NVL()` functions to complement `IIF()`
- *      * More array functions: `PUSH()`, `POP()`, `HEAD()` and `TAIL()`
- *        * I thought `POP()` and `HEAD()` could be be the same, but `POP()` will modify the passed
- *          array, while `HEAD()` won't.
+ *      * ~~Someting akin to SQL's `COALESCE()` and `IFNULL()`/`NVL()` functions to complement `IIF()`~~
+ *        * Irrelevant because we now have short-circuiting `OR`s
+ *      * ~~More array functions: `PUSH()`, `POP()`, `HEAD()` and `TAIL()`~~
+ *        * `HEAD(A)` is actually just equivalent to `A[1]`, but I keep it for pairing with `TAIL(A)`
+ *        * I didn't implement `POP()`. I decided against a function that can alter the input array,
+ *          so you can just use `TAIL()`.
  *        * JavaScript has plenty of other [Array functions][js-array] you can look at for inspiration,
  *          but these will suffice for now
  *      * It is tempting to add `MAP()`, `REDUCE()` and `FILTER()` functions, but the lack of first-order
  *        functions will make the syntax a bit unwieldy. It will have to look something along these lines
  *        `B = FILTER(A, @filter_fun)`, but the `@` operator is already a kludge.
- *      * A `KEYS()` function for dicts that returns an array.
- *        * In JavaScript, Arrays also have a `keys()` function that just returns `[0,1,2,...]`.
- *          It might be useful for my `KEYS()` function to behave the same way.
+ *  * Backtick string interpolation `` `some text ${expression} more text` ``
+ *      * I think it can be done completely in the compiler without changing the VM because it
+ *        just needs the `CAT` instruction.
+ *      * The lexer needs to recognise strings between `` `backticks` ``, and then the part of the
+ *        compiler that deals with string literals need to split them and insert the relevant CAT instructions.
+ *      * Here's the relevant MDN docs for how Javascript does it:
+ *        [Template literals](https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Template_literals)
  *  -[ ] API functions that rely on `FILE*` arguments should be reconsidered so
  *      that it could be used where filesystems are unavailable:
  *      * There ought to be variants of the `w_save_bytecode()` and `w_load_bytecode()`
@@ -189,6 +168,9 @@ Also the number of clauses (comma separated literals) per CASE. */
 #  define UNUSED(x)    (void)x
 #else
 #  define UNUSED(x)
+/* VBCC complains about __asm_div not being defined, so I just
+copied the definition from the header here */
+__regsused("d0/d1") div_t __asm_div(__reg("d0") int,__reg("d1") int);
 #endif
 
 /* These compilers don't have snprintf and vsnprintf */
@@ -246,7 +228,7 @@ enum TokenType {
     TT_BEGIN, TT_END,
     TT_INT, TT_STR,
     TT_ID, TT_FUNCTION,
-    TT_PROC, TT_RETURN, TT_LOCAL,
+    TT_DEF, TT_RETURN, TT_LOCAL,
     TT_IF, TT_THEN, TT_ELSE,
     TT_WHILE, TT_DO, TT_LOOP, TT_UNTIL,
     TT_BREAK, TT_CONTINUE,
@@ -271,8 +253,8 @@ typedef enum {
     I_NOP, I_END,
     I_PUSHN, I_PUSHS, /* Push Literals */
     I_PUSHG, I_POPG, /* Push/Pop global variables */
-    I_PUSHB, I_POPB, /* Push/Pop proc args (relative to bp) */
-    I_PUSHL, I_POPL, /* Push/Pop proc locals (relative to fp) */
+    I_PUSHB, I_POPB, /* Push/Pop func args (relative to bp) */
+    I_PUSHL, I_POPL, /* Push/Pop func locals (relative to fp) */
     I_JMP, I_JNT, I_JT, I_JNTK, I_JTK,
     I_SAVEBP, I_ENTER,
     I_CALL, I_CALLX, /* CALL for internal procs, CALLX for external procs */
@@ -296,12 +278,12 @@ typedef struct W_string_head {
     w_ptr next;
 } W_string_head;
 
-typedef struct W_proc {
+typedef struct W_func {
     w_ptr name;
     w_ptr dest;
     w_uint nargs;
     w_ptr next;
-} W_proc;
+} W_func;
 
 typedef struct W_line_number {
     w_uint line;
@@ -424,8 +406,8 @@ typedef struct parser {
     /* Number of global variables */
     w_uint nvars;
 
-    /* Tracking automatic variables: proc args and locals */
-    W_proc *proc;
+    /* Tracking automatic variables: func args and locals */
+    W_func *func;
     local locals[MAX_LOCALS];
     w_uint nautos;
 
@@ -446,6 +428,7 @@ static struct Keyword {
     {"BREAK", TT_BREAK},
     {"CASE", TT_CASE},
     {"CONTINUE", TT_CONTINUE},
+    {"DEF", TT_DEF},
     {"DEFAULT", TT_DEFAULT},
     {"DO", TT_DO},
     {"DOWNTO", TT_DOWNTO},
@@ -459,7 +442,6 @@ static struct Keyword {
     {"MOD", TT_MOD},
     {"NOT", TT_NOT},
     {"OR", TT_OR},
-    {"PROC", TT_PROC},
     {"RETURN", TT_RETURN},
     {"SELECT", TT_SELECT},
     {"STEP", TT_STEP},
@@ -650,7 +632,7 @@ static w_ptr get_global(Parser *parser, const char *name) {
 static w_ptr take_variable(Parser *parser, const char *name, w_uint *pushop, w_uint *popop) {
     W_variable_meta *var;
     w_ptr a;
-    if(parser->proc) {
+    if(parser->func) {
         for(a = 0; a < parser->nautos; a++) {
             if(!w_strcmp(parser->locals[a].name, name)) {
                 if(parser->locals[a].isArg) {
@@ -660,7 +642,7 @@ static w_ptr take_variable(Parser *parser, const char *name, w_uint *pushop, w_u
                 } else {
                     if(pushop) *pushop = I_PUSHL;
                     if(popop) *popop = I_POPL;
-                    return a - parser->proc->nargs;
+                    return a - parser->func->nargs;
                 }
             }
         }
@@ -675,25 +657,25 @@ static w_ptr take_variable(Parser *parser, const char *name, w_uint *pushop, w_u
 }
 
 static w_ptr set_proc(Parser *parser, w_ptr name, w_ptr dest) {
-    W_proc *proc;
-    w_ptr proc_ptr = const_alloc(parser, sizeof *proc);
+    W_func *func;
+    w_ptr proc_ptr = const_alloc(parser, sizeof *func);
     if(!proc_ptr) return 0;
-    proc = REAL_ADDR(parser->meta, proc_ptr);
-    proc->name = name;
-    proc->dest = dest;
-    proc->next = parser->procs;
+    func = REAL_ADDR(parser->meta, proc_ptr);
+    func->name = name;
+    func->dest = dest;
+    func->next = parser->procs;
     parser->procs = proc_ptr;
     return proc_ptr;
 }
 
 static w_ptr get_proc(Parser *parser, w_ptr name) {
-    W_proc *proc;
+    W_func *func;
     w_ptr proc_ptr;
     proc_ptr = parser->procs;
     while(proc_ptr) {
-        proc = REAL_ADDR(parser->meta, proc_ptr);
-        if(proc->name == name) return proc_ptr;
-        proc_ptr = proc->next;
+        func = REAL_ADDR(parser->meta, proc_ptr);
+        if(func->name == name) return proc_ptr;
+        proc_ptr = func->next;
     }
     return 0;
 }
@@ -876,9 +858,9 @@ static int parse_literal(Parser *parser);
  * # Syntax
  *
  * ```
- * program = { ( proc | stmt ) ';' } EOF
+ * program = { ( function | stmt ) ';' } EOF
  *
- * proc = "proc" ID ['(' ID { ',' ID } ')'] stmt
+ * function = "def" ID ['(' ID { ',' ID } ')'] stmt
  * ```
  */
 
@@ -888,10 +870,10 @@ static int parse_program(Parser *parser) {
 
         if(accept(parser, TT_EOF))
             break;
-        else if(accept(parser, TT_PROC)) {
+        else if(accept(parser, TT_DEF)) {
             w_ptr name, end, rsrv, proc_ptr;
             w_uint nargs = 0, nlocals, prev = 0;
-            W_proc *proc;
+            W_func *func;
             EMIT_RESERVE(parser, I_JMP, end);
             if(!expect(parser, TT_ID)) return 0;
             assert(parser->len < W_STR_SIZE);
@@ -899,17 +881,17 @@ static int parse_program(Parser *parser) {
             if(name == EMIT_ERROR) return 0;
             proc_ptr = get_proc(parser, name);
             if(proc_ptr) {
-                proc = REAL_ADDR(parser->meta, proc_ptr);
-                if(proc->dest == SENTINEL) {
-                    /* Procedure was called before being defined */
-                    proc->dest = parser->ncode;
+                func = REAL_ADDR(parser->meta, proc_ptr);
+                if(func->dest == SENTINEL) {
+                    /* Function was called before being defined */
+                    func->dest = parser->ncode;
                     prev = 1;
                 } else {
-                    return w_error("%u: Duplicate procedure `%s`", parser->line, parser->lexeme);
+                    return w_error("%u: Duplicate function `%s`", parser->line, parser->lexeme);
                 }
             } else {
                 proc_ptr = set_proc(parser, name, parser->ncode);
-                proc = REAL_ADDR(parser->meta, proc_ptr);
+                func = REAL_ADDR(parser->meta, proc_ptr);
             }
 
             parser->nautos = 0;
@@ -933,19 +915,19 @@ static int parse_program(Parser *parser) {
             }
 
             if(prev) {
-                if(proc->nargs != nargs) {
-                    char *pname = REAL_ADDR(parser->meta, proc->name + sizeof(struct W_string_head));
-                    return w_error("%u: %s expects %d args; previously called with %d", parser->line, pname, nargs, proc->nargs);
+                if(func->nargs != nargs) {
+                    char *pname = REAL_ADDR(parser->meta, func->name + sizeof(struct W_string_head));
+                    return w_error("%u: %s expects %d args; previously called with %d", parser->line, pname, nargs, func->nargs);
                 }
             } else
-                proc->nargs = nargs;
+                func->nargs = nargs;
 
             EMIT_RESERVE(parser, I_ENTER, rsrv);
 
-            parser->proc = proc;
+            parser->func = func;
             if(!parse_stmt(parser)) return 0;
-            nlocals = parser->nautos - proc->nargs;
-            parser->proc = NULL;
+            nlocals = parser->nautos - func->nargs;
+            parser->func = NULL;
 
             parser->nautos = 0;
 
@@ -1046,7 +1028,7 @@ static int parse_stmt(Parser *parser) {
         } else {
             w_uint nargs = 0;
             w_op_t opcode = I_CALL;
-            W_proc *proc;
+            W_func *func;
             w_ptr proc_ptr, name;
             assert(parser->len < W_STR_SIZE);
             name = intern_string(parser, parser->lexeme, (unsigned char)parser->len);
@@ -1075,20 +1057,20 @@ noargs_1:
 
             proc_ptr = get_proc(parser, name);
             if(proc_ptr) {
-                proc = REAL_ADDR(parser->meta, proc_ptr);
-                if(proc->dest != SENTINEL) {
-                    proc = REAL_ADDR(parser->meta, proc_ptr);
-                    if(proc->nargs != nargs) {
-                        char *pname = REAL_ADDR(parser->meta, proc->name + sizeof(struct W_string_head));
-                        return w_error("%u: %s expects %d args; got %d", parser->line, pname, proc->nargs, nargs);
+                func = REAL_ADDR(parser->meta, proc_ptr);
+                if(func->dest != SENTINEL) {
+                    func = REAL_ADDR(parser->meta, proc_ptr);
+                    if(func->nargs != nargs) {
+                        char *pname = REAL_ADDR(parser->meta, func->name + sizeof(struct W_string_head));
+                        return w_error("%u: %s expects %d args; got %d", parser->line, pname, func->nargs, nargs);
                     }
                 }
             } else {
-                /* Make a note of how many args we called the proc with
-                to check when the PROC is actually defined */
+                /* Make a note of how many args we called the func with
+                to check when the function is actually def'ed */
                 proc_ptr = set_proc(parser, name, SENTINEL);
-                proc = REAL_ADDR(parser->meta, proc_ptr);
-                proc->nargs = nargs;
+                func = REAL_ADDR(parser->meta, proc_ptr);
+                func->nargs = nargs;
             }
 
             EMIT_OPR(parser, I_SAVEBP, nargs);
@@ -1125,7 +1107,7 @@ noargs_2:
         EMIT_OPR(parser, I_CALLX, fi);
 
     } else if(accept(parser, TT_LOCAL)) {
-        if(!parser->proc)
+        if(!parser->func)
             return w_error("%u: can't declare local variables here", parser->line);
         do {
             local *loc;
@@ -1140,7 +1122,7 @@ noargs_2:
             loc->isArg = 0;
             if(accept(parser, '=')) {
                 if(!parse_expr(parser)) return 0;
-                EMIT_PTR(parser, I_POPL, parser->nautos - 1 - parser->proc->nargs);
+                EMIT_PTR(parser, I_POPL, parser->nautos - 1 - parser->func->nargs);
             }
         } while(accept(parser, ','));
     } else if(accept(parser, TT_BEGIN)) {
@@ -1149,7 +1131,7 @@ noargs_2:
         } while(accept(parser, ';'));
         expect(parser, TT_END);
     } else if(accept(parser, TT_RETURN)) {
-        if(!parser->proc)
+        if(!parser->func)
             return w_error("%u: can't RETURN from here", parser->line);
         if(!peek(parser, ';') && !peek(parser, TT_END)) {
             if(!parse_expr(parser)) return 0;
@@ -1428,7 +1410,7 @@ static int nud_unary(Parser *parser, int token) {
 }
 
 static int nud_not(Parser *parser, int token) {
-	(void)token;
+	UNUSED(token);
 	if(!expression(parser, 60))
         return 0;
     EMIT(parser, I_NOT);
@@ -1437,7 +1419,7 @@ static int nud_not(Parser *parser, int token) {
 
 static int nud_parens(Parser *parser, int token) {
     int result = expression(parser, 0);
-	(void)token;
+	UNUSED(token);
 	if(!accept(parser, ')'))
 		return w_error("')' expected");
 	return result;
@@ -1446,7 +1428,7 @@ static int nud_parens(Parser *parser, int token) {
 static int nud_id(Parser *parser, int token) {
     w_ptr a, name;
     w_uint pushop, popop;
-    (void)token;
+    UNUSED(token);
     if(peek(parser, '[')) {
         a = take_variable(parser, parser->lexeme, &pushop, &popop);
         if(a == EMIT_ERROR) return 0;
@@ -1460,7 +1442,7 @@ static int nud_id(Parser *parser, int token) {
         w_uint nargs = 0;
         w_op_t opcode = I_CALL;
         w_ptr proc_ptr;
-        W_proc *proc;
+        W_func *func;
         assert(parser->len < W_STR_SIZE);
         name = intern_string(parser, parser->lexeme, (unsigned char)parser->len);
         if(name == EMIT_ERROR) return 0;
@@ -1477,20 +1459,20 @@ static int nud_id(Parser *parser, int token) {
 
         proc_ptr = get_proc(parser, name);
         if(proc_ptr) {
-            proc = REAL_ADDR(parser->meta, proc_ptr);
-            if(proc->dest != SENTINEL) {
-                proc = REAL_ADDR(parser->meta, proc_ptr);
-                if(proc->nargs != nargs) {
-                    char *pname = REAL_ADDR(parser->meta, proc->name + sizeof(struct W_string_head));
-                    return w_error("%u: %s expects %d args; got %d", parser->line, pname, proc->nargs, nargs);
+            func = REAL_ADDR(parser->meta, proc_ptr);
+            if(func->dest != SENTINEL) {
+                func = REAL_ADDR(parser->meta, proc_ptr);
+                if(func->nargs != nargs) {
+                    char *pname = REAL_ADDR(parser->meta, func->name + sizeof(struct W_string_head));
+                    return w_error("%u: %s expects %d args; got %d", parser->line, pname, func->nargs, nargs);
                 }
             }
         } else {
-            /* Make a note of how many args we called the proc with
-            to check when the PROC is actually defined */
+            /* Make a note of how many args we called the func with
+            to check when the function is actually def'ed */
             proc_ptr = set_proc(parser, name, SENTINEL);
-            proc = REAL_ADDR(parser->meta, proc_ptr);
-            proc->nargs = nargs;
+            func = REAL_ADDR(parser->meta, proc_ptr);
+            func->nargs = nargs;
         }
 
         EMIT_OPR(parser, I_SAVEBP, nargs);
@@ -1507,9 +1489,9 @@ static int nud_id(Parser *parser, int token) {
     } else {
         a = take_variable(parser, parser->lexeme, &pushop, &popop);
         if(a == EMIT_ERROR) return 0;
-        /* TODO: Maybe if it turns out that there's a proc with the
+        /* TODO: Maybe if it turns out that there's a func with the
         same name we should give the user an error, because they
-        might be omitting the '()' when invoking the procedure */
+        might be omitting the '()' when invoking the function */
         EMIT_PTR(parser, pushop, a);
     }
     return 1;
@@ -1517,7 +1499,7 @@ static int nud_id(Parser *parser, int token) {
 
 static int nud_function(Parser *parser, int token) {
     w_uint nargs = 0, fi = parser->last_fun;
-    (void)token;
+    UNUSED(token);
     if(!expect(parser, '(')) return 0;
     if(!accept(parser, ')')) {
         while(1) {
@@ -1538,7 +1520,7 @@ static int nud_function(Parser *parser, int token) {
 static int nud_array(Parser *parser, int token) {
     w_uint elems = 0;
     w_ptr pos = parser->ncode;
-    (void)token;
+    UNUSED(token);
     EMIT(parser, I_DIM);
     *((w_ptr *)(parser->code + pos)) |= WIDE_OPERAND;
     pos = parser->ncode;
@@ -1558,8 +1540,8 @@ static int nud_array(Parser *parser, int token) {
 
 static int nud_dict(Parser *parser, int token) {
     w_uint elems = 0, size = 8;
-    w_ptr pos = parser->ncode;
-    (void)token;
+    w_ptr pos = parser->ncode, a;
+    UNUSED(token);
     EMIT(parser, I_DICT);
     *((w_ptr *)(parser->code + pos)) |= WIDE_OPERAND;
     pos = parser->ncode;
@@ -1572,7 +1554,7 @@ static int nud_dict(Parser *parser, int token) {
                 EMIT_OPR(parser, I_PUSHN, value);
             } else if(accept(parser, TT_STR)) {
                 assert(parser->len < W_STR_SIZE);
-                w_ptr a = intern_string(parser, parser->lexeme, (unsigned char)parser->len);
+                a = intern_string(parser, parser->lexeme, (unsigned char)parser->len);
                 if(a == EMIT_ERROR) return 0;
                 EMIT_PTR(parser, I_PUSHS, a);
             } else
@@ -1732,17 +1714,17 @@ static int resolve_procs(W_bytecode *bc) {
             char *name = REAL_ADDR(meta, operand + sizeof(struct W_string_head));
             a = metahdr->procs;
             while(a) {
-                W_proc *proc = REAL_ADDR(meta, a);
-                if(proc->dest != SENTINEL) {
-                    char *lname = REAL_ADDR(meta, proc->name + sizeof(struct W_string_head));
+                W_func *func = REAL_ADDR(meta, a);
+                if(func->dest != SENTINEL) {
+                    char *lname = REAL_ADDR(meta, func->name + sizeof(struct W_string_head));
                     if(!w_strcmp(name, lname)) {
-                        *((w_uint *)(code + addr + sizeof(w_op_t))) = proc->dest;
+                        *((w_uint *)(code + addr + sizeof(w_op_t))) = func->dest;
                         goto next;
                     }
                 }
-                a = proc->next;
+                a = func->next;
             }
-            w_error("%u: call to undefined proc '%s'", find_line_meta(meta, p), name);
+            w_error("%u: call to undefined function '%s'", find_line_meta(meta, p), name);
             return 0;
         }
 next:
@@ -1772,7 +1754,7 @@ static void init_parser(Parser *parser, struct input_reader *reader) {
 
     parser->breaks = NULL;
     parser->continues = NULL;
-    parser->proc = NULL;
+    parser->func = NULL;
     parser->nautos = 0;
 
     parser->strings = 0;
@@ -2080,13 +2062,13 @@ static void dump_bytecode(const W_bytecode *bc) {
                 w_printf("%-8s %04X ; ", "CALL", operand);
                 a = metahdr->procs;
                 while(a) {
-                    W_proc *proc = REAL_ADDR(meta, a);
-                    if(proc->dest == (w_ptr)operand) {
-                        char *vname = REAL_ADDR(meta, proc->name + sizeof(struct W_string_head));
+                    W_func *func = REAL_ADDR(meta, a);
+                    if(func->dest == (w_ptr)operand) {
+                        char *vname = REAL_ADDR(meta, func->name + sizeof(struct W_string_head));
                         out_string(vname);
                         break;
                     }
-                    a = proc->next;
+                    a = func->next;
                 }
                 w_print_fun("\n");
                 break;
@@ -2173,10 +2155,10 @@ void w_show_info(W_bytecode *bc) {
         w_printf("Procs ..........:\n");
         a = metahdr->procs;
         while(a) {
-            W_proc *proc = REAL_ADDR(meta, a);
-            char *vname = REAL_ADDR(meta, proc->name);
-            w_printf("  %04X: %-16s/%-2d => %04X\n", a, vname + sizeof(struct W_string_head), proc->nargs, proc->dest);
-            a = proc->next;
+            W_func *func = REAL_ADDR(meta, a);
+            char *vname = REAL_ADDR(meta, func->name);
+            w_printf("  %04X: %-16s/%-2d => %04X\n", a, vname + sizeof(struct W_string_head), func->nargs, func->dest);
+            a = func->next;
         }
     }
 
@@ -2305,11 +2287,11 @@ static void fix_endianess(W_bytecode *bc) {
     if(metahdr->procs) {
         a = metahdr->procs;
         while(a) {
-            W_proc *proc = REAL_ADDR(meta, a);
-            proc->name = fix_uint(proc->name);
-            proc->dest = fix_uint(proc->dest);
-            proc->next = fix_uint(proc->next);
-            a = proc->next;
+            W_func *func = REAL_ADDR(meta, a);
+            func->name = fix_uint(func->name);
+            func->dest = fix_uint(func->dest);
+            func->next = fix_uint(func->next);
+            a = func->next;
         }
     }
 
@@ -2765,7 +2747,7 @@ W_value *w_dim(W_runtime *rt, unsigned int len) {
     return arr;
 }
 
-int w_array_len(W_runtime *rt, W_value *arrayv) {
+w_uint w_array_len(W_runtime *rt, W_value *arrayv) {
     HeapArray *array;
     if(arrayv->type != WV_ARR) return 0;
     array = REAL_ADDR(rt->ram, arrayv->v.ap);
@@ -3034,22 +3016,24 @@ STATIC int dict_put(W_runtime *rt, W_value *dictv, W_value *keyv, W_value *val) 
     return dict_put_val(rt, dictv, keyv, val) != NULL;
 }
 
-STATIC W_value *dict_next(W_runtime *rt, HeapDict *dict, const char *key) {
+STATIC W_value *dict_next(W_runtime *rt, HeapDict *dict, const W_value *key) {
     HeapArray *buckets;
     HeapCons *cons;
     w_uint H = 0;
     W_value *val, *car;
-    const char *ikey;
+    const char *ikey, *skey;
+
+    skey = key ? w_as_string(rt, key) : NULL;
 
     buckets = REAL_ADDR(rt->ram, dict->buckets.v.ap);
 
-    if(key) {
-        H = hash(key) & (buckets->dim - 1);
+    if(skey) {
+        H = hash(skey) & (buckets->dim - 1);
         val = &buckets->elements[H];
         cons = REAL_ADDR(rt->ram, val->v.ap);
         car = &cons->car;
         ikey = w_as_string(rt, car);
-        while(w_strcmp(key, ikey)) {
+        while(w_strcmp(skey, ikey)) {
             val = &buckets->elements[H];
             if(val->type != WV_CONS)
                 return NULL;
@@ -3348,8 +3332,7 @@ static int run(W_runtime *rt, w_ptr pc) {
                 break;
 
             /** * PUSHB - Push a value relative to the _base pointer_ onto the stack.
-             *    The base pointer is used for function arguments
-             */
+             *    The base pointer is used for function arguments */
             case I_PUSHB :
                 if(rt->sp == MAX_STACK)
                     return w_error("%u: stack overflow @%d", find_line(rt, pc), __LINE__);
@@ -3544,16 +3527,10 @@ static int run(W_runtime *rt, w_ptr pc) {
             /** * NOT - Pop a value from the stack and pushes its logical NOT */
             case I_NOT :
             {
-                w_int a;
                 assert(rt->sp >= 1);
                 var = &stack[rt->sp - 1];
-
-                if(!valid_operand(&stack[rt->sp - 1]))
-                    return w_error("%u: Invalid operand for 'not'", find_line(rt, pc));
-
-                a = !w_as_number(rt, var);
+                var->v.n = !w_is_true(rt, var);
                 var->type = WV_NUM;
-                var->v.n = a;
             } break;
             /** * CAT - Pops two values from the stack, concatenate them as strings, and push the result. */
             case I_CAT :
@@ -3627,10 +3604,11 @@ static int run(W_runtime *rt, w_ptr pc) {
                     val = &stack[rt->sp-1];
 #if W_PRESERVE_RAM
                     if(val->type == WV_CSTR) {
+                        w_ptr ptr;
                         const char *cstr = REAL_ADDR(rt->meta, val->v.sp);
                         size_t len = w_strlen(cstr);
                         assert(len < WTS_UINT_MAX);
-                        w_ptr ptr = rt_alloc(rt, HO_STRING, (w_uint)len + 1);
+                        ptr = rt_alloc(rt, HO_STRING, (w_uint)len + 1);
                         if(!ptr) return 0;
                         val->v.sp = ptr;
                         val->type = WV_DSTR;
@@ -3720,8 +3698,7 @@ static int run(W_runtime *rt, w_ptr pc) {
                     }
                 } else if(var->type == WV_DICT) {
                     HeapDict *dict = REAL_ADDR(rt->ram, var->v.ap);
-                    const char *key = w_as_string(rt, &stack[rt->sp-1]);
-                    W_value *val = dict_next(rt, dict, key);
+                    W_value *val = dict_next(rt, dict, &stack[rt->sp-1]);
                     rt->sp -= 2;
                     if(!val) {
                         pc = operand;
@@ -3796,13 +3773,13 @@ int w_start_call(W_runtime *rt, const char *sub, W_caller *caller) {
     caller->dest = SENTINEL;
     a = metahdr->procs;
     while(a) {
-        W_proc *proc = REAL_ADDR(rt->meta, a);
-        char *vname = (char *)REAL_ADDR(rt->meta, proc->name) + sizeof(struct W_string_head);
+        W_func *func = REAL_ADDR(rt->meta, a);
+        char *vname = (char *)REAL_ADDR(rt->meta, func->name) + sizeof(struct W_string_head);
         if(!w_stricmp(vname, sub)) {
-            caller->dest = proc->dest;
+            caller->dest = func->dest;
             break;
         }
-        a = proc->next;
+        a = func->next;
     }
 
     if(caller->dest == SENTINEL) {
@@ -3899,6 +3876,14 @@ W_value *w_push(W_runtime *rt) {
     var = &rt->stack[rt->sp++];
     var->type = WV_NUM;
     var->v.n = 0;
+    return var;
+}
+
+W_value *w_push_value(W_runtime *rt, W_value *val) {
+    W_value *var = w_push(rt);
+    if(!var)
+        return NULL;
+    *var = *val;
     return var;
 }
 
@@ -4475,7 +4460,7 @@ static int bif_yield(W_runtime *rt, int argc, W_value *argv) {
  *      Otherwise, returns the smallest value among its arguments `v1`, `v2`, `v3`, etc
  */
 static int bif_min(W_runtime *rt, int argc, W_value *argv) {
-    int i, len;
+    w_uint i, len;
     W_value *min_val;
     if(argc < 1)
         return w_return_number(rt, 0);
@@ -4507,7 +4492,7 @@ static int bif_min(W_runtime *rt, int argc, W_value *argv) {
  *      `v1`, `v2`, `v3`, etc
  */
 static int bif_max(W_runtime *rt, int argc, W_value *argv) {
-    int i, len;
+    w_uint i, len;
     W_value *max_val;
     if(argc < 1)
         return w_return_number(rt, 0);
@@ -4572,8 +4557,8 @@ static int bif_rnd(W_runtime *rt, int argc, W_value *argv) {
 
 #if 1
 /**
- * `CALL(proc, args...)`
- * :   Calls a procedure named `proc`.
+ * `CALL(func, args...)`
+ * :   Calls a function named `func`.
  *
  *     `CALL("sub", 1,2,3)` is equivalent to `sub(1,2,3)`, though with a
  *     slight performance penalty.
@@ -4592,7 +4577,7 @@ static int bif_call(W_runtime *rt, int argc, W_value *argv) {
     if(result < 0) {
         /* TODO: Is there some way the `mustExist` can be controlled by the user? */
         if(mustExist)
-            return w_error("%u: CALL(): No proc named '%s'", w_current_line(rt), sub);
+            return w_error("%u: CALL(): No func named '%s'", w_current_line(rt), sub);
         else
             return 1;
     }
@@ -4686,7 +4671,7 @@ static int bif_typeof(W_runtime *rt, int argc, W_value *argv) {
  * :   Returns the length of `s`.
  *
  *     If `s` is an array or dictionary it returns the number of items.
- *     Otherwise it treats `s` as a string, it returns the number of
+ *     Otherwise it treats `s` as a string, and returns the number of
  *     characters.
  */
 static int bif_len(W_runtime *rt, int argc, W_value *argv) {
@@ -4879,7 +4864,112 @@ static int bif_match(W_runtime *rt, int argc, W_value *argv) {
 }
 
 /**
- * ## Array functions
+ * `SPLIT(s, [delim])`
+ * :    Splits a string into an array.
+ *      `split("foo;bar;baz", ";")` returns the array `['foo', 'bar', 'baz']`
+ *
+ *      `delim` defaults to " "
+ */
+static int bif_split(W_runtime *rt, int argc, W_value *argv) {
+    const char *str, *delim=" ";
+    char *find;
+    size_t len, i = 0, n = 1;
+    W_value *ret;
+#if W_REENTRANT
+    /* You need to copy the string and delim, lest they be moved around by the GC */
+    char buffer1[W_STR_SIZE+1], buffer2[17];
+#endif
+    if(argc < 1)
+        return w_error("%u: SPLIT() expects at least one argument", w_current_line(rt));
+    str = w_as_string_cvrt(rt, &argv[0]);
+    len = w_strlen(str);
+    if(len > W_STR_SIZE)
+        return w_error("%u: String too long for SPLIT()", w_current_line(rt));
+#if HAS_SNPRINTF
+    snprintf(buffer1, sizeof buffer1, "%s", str);
+#else
+    sprintf(buffer1, "%s", str);
+#endif
+    if(argc > 1)
+        delim = w_as_string(rt, &argv[1]);
+    len = w_strlen(delim);
+    if(len >= sizeof(buffer2))
+        return w_error("%u: Delimeter too long for SPLIT()", w_current_line(rt));
+#if HAS_SNPRINTF
+    snprintf(buffer2, sizeof buffer2, "%s", delim);
+#else
+    sprintf(buffer2, "%s", delim);
+#endif
+    str = buffer1;
+    delim = buffer2;
+    find = w_strstr(str, delim);
+    while(find) {
+        n++;
+        str = find + len;
+        find = w_strstr(str, delim);
+    }
+
+    ret = w_dim(rt, n);
+    str = buffer1;
+    delim = buffer2;
+    find = w_strstr(str, delim);
+    while(find) {
+        *find = '\0';
+        if(!w_push_string(rt, str) || !w_array_set(rt, i++)) {
+			return w_error("%u: unable to set array element", w_current_line(rt));
+		}
+        str = find + len;
+        find = w_strstr(str, delim);
+    }
+    if(!w_push_string(rt, str) || !w_array_set(rt, i++)) {
+        return w_error("%u: unable to set array element", w_current_line(rt));
+    }
+    return w_return_val(rt, ret);
+}
+
+/**
+ * `JOIN(A, [delim])`
+ * :    Joins an  array `A`'s elements into a string separated by `delim`.
+ *      It is the opposite of `SPLIT(s)`
+ */
+static int bif_join(W_runtime *rt, int argc, W_value *argv) {
+    w_uint alen, i;
+    W_value *arr;
+    const char *delim=" ";
+    size_t slen = 0, dlen;
+#if W_REENTRANT
+    char buffer1[W_STR_SIZE+1];
+#endif
+    if(argc < 1)
+        return w_error("%u: JOIN() expects at least one argument", w_current_line(rt));
+    arr = &argv[0];
+    if(!w_is_array(arr))
+        return w_error("%u: JOIN() expects an array argument", w_current_line(rt));
+    if(argc > 1)
+        delim = w_as_string(rt, &argv[1]);
+    dlen = w_strlen(delim);
+    alen = w_array_len(rt, arr);
+    for(i = 0; i < alen; i++) {
+        const char *e = w_as_string_cvrt(rt, w_array_get(rt, arr, i));
+        size_t elen = w_strlen(e);
+        if(i > 0) {
+            if(slen + dlen >= sizeof buffer1)
+                break;
+            w_strcpy(buffer1 + slen, delim);
+            slen += dlen;
+        }
+        if(slen + elen >= sizeof buffer1)
+            break;
+        w_strcpy(buffer1 + slen, e);
+        slen += elen;
+    }
+    buffer1[slen] = '\0';
+    assert(strlen(buffer1) < sizeof buffer1);
+    return w_return_string(rt, buffer1);
+}
+
+/**
+ * ## Array and Dictionary functions
  *
  * `COPY(A)`
  * :    Copies (shallow copy) an array or dictionary `A`.
@@ -4890,21 +4980,18 @@ static int bif_copy(W_runtime *rt, int argc, W_value *argv) {
     if(w_is_array(&argv[0])) {
         w_uint i;
         HeapArray *array = REAL_ADDR(rt->ram, argv[0].v.ap), *dest;
-        W_value ret;
-
-        ret.type = WV_ARR;
-        ret.v.ap = dim(rt, array->dim);
-        if(!ret.v.ap)
+        W_value *ret = w_dim(rt, array->dim);
+        if(!ret)
             return w_error("%u: Out of memory", w_current_line(rt));
 
-        array = REAL_ADDR(rt->ram, argv[0].v.ap); /* in case the dim() caused a GC */
-        dest = REAL_ADDR(rt->ram, ret.v.ap);
+        array = REAL_ADDR(rt->ram, argv[0].v.ap); /* in case the `dim()` caused a GC that moved `array` */
+        dest = REAL_ADDR(rt->ram, ret->v.ap);
 
         for(i = 0; i < array->dim; i++) {
             dest->elements[i] = array->elements[i];
         }
 
-        return w_return_val(rt, &ret);
+        return w_return_val(rt, ret);
     } else if(w_is_dict(&argv[0])) {
         HeapDict *dic = REAL_ADDR(rt->ram, argv[0].v.ap);
         W_value ret, *key;
@@ -4916,17 +5003,135 @@ static int bif_copy(W_runtime *rt, int argc, W_value *argv) {
         ret.v.ap = dict(rt, n);
         if(!ret.v.ap)
             return w_error("%u: Out of memory", w_current_line(rt));
-
+        dic = REAL_ADDR(rt->ram, argv[0].v.ap); /* in case `dic` moved due to a GC in `dict()` above */
         key = dict_next(rt, dic, NULL);
         while(key) {
+            /* There's not supposed to be any GCs in this loop, because we've already
+            allocated everything and now we're just copying existing keys and values
+            from one dict to the other... */
             W_value *val = dict_get(rt, &argv[0], key);
             dict_put(rt, &ret, key, val);
-            key = dict_next(rt, dic, w_as_string(rt, key));
+            key = dict_next(rt, dic, key);
         }
         return w_return_val(rt, &ret);
     } else {
         return w_return_val(rt, &argv[0]);
     }
+}
+
+/**
+ * `APPEND(A, v)`
+ * :    Appends the value `v` to the end of array `A` and returns the result.
+ *
+ *      The original array is unmodified.
+ */
+static int bif_append(W_runtime *rt, int argc, W_value *argv) {
+    HeapArray *arrayIn, *arrayOut;
+    w_uint n;
+    if(argc < 2)
+        return w_error("%u: APPEND() expects two arguments", w_current_line(rt));
+    if(!w_is_array(&argv[0]))
+        return w_error("%u: APPEND() expects an array", w_current_line(rt));
+
+    arrayIn = REAL_ADDR(rt->ram, argv[0].v.ap);
+    n = arrayIn->dim;
+    rt->variables[0].v.ap = dim(rt, n + 1);
+    if(!rt->variables[0].v.ap)
+        return 0;
+    rt->variables[0].type = WV_ARR;
+
+    arrayIn = REAL_ADDR(rt->ram, argv[0].v.ap);
+    arrayOut = REAL_ADDR(rt->ram, rt->variables[0].v.ap);
+
+    if((w_uint)n > arrayIn->dim) n = arrayIn->dim;
+    w_memcpy(arrayOut->elements, arrayIn->elements, n * sizeof arrayIn->elements[0]);
+    arrayOut->elements[n] = argv[1];
+    return 1;
+}
+
+/**
+ * `PUSH(A, v)`
+ * :    Inserts the value `v` at the start of the array `A` and returns the result.
+ *
+ *      The original array is unmodified.
+ */
+static int bif_push(W_runtime *rt, int argc, W_value *argv) {
+    HeapArray *arrayIn, *arrayOut;
+    w_uint n;
+    if(argc < 2)
+        return w_error("%u: PUSH() expects two arguments", w_current_line(rt));
+    if(!w_is_array(&argv[0]))
+        return w_error("%u: PUSH() expects an array", w_current_line(rt));
+
+    arrayIn = REAL_ADDR(rt->ram, argv[0].v.ap);
+    n = arrayIn->dim;
+    rt->variables[0].v.ap = dim(rt, n + 1);
+    if(!rt->variables[0].v.ap)
+        return 0;
+    rt->variables[0].type = WV_ARR;
+
+    arrayIn = REAL_ADDR(rt->ram, argv[0].v.ap);
+    arrayOut = REAL_ADDR(rt->ram, rt->variables[0].v.ap);
+
+    if((w_uint)n > arrayIn->dim) n = arrayIn->dim;
+    w_memcpy(arrayOut->elements + 1, arrayIn->elements, n * sizeof arrayIn->elements[0]);
+    arrayOut->elements[0] = argv[1];
+    return 1;
+}
+
+/**
+ * `HEAD(A)`
+ * :    Returns the first element of array `A`.
+ *
+ *      The original array is unmodified.
+ */
+static int bif_head(W_runtime *rt, int argc, W_value *argv) {
+    HeapArray *arrayIn;
+    if(argc < 1)
+        return w_error("%u: HEAD() expects an array", w_current_line(rt));
+    if(!w_is_array(&argv[0]))
+        return w_error("%u: HEAD() expects an array", w_current_line(rt));
+
+    arrayIn = REAL_ADDR(rt->ram, argv[0].v.ap);
+    if(arrayIn->dim < 1)
+        return w_return_string(rt, "");
+    return w_return_val(rt, &arrayIn->elements[0]);
+}
+
+/**
+ * `TAIL(A)`
+ * :    Returns a copy of the array `A` with the first element removed.
+ *
+ *      The original array is unmodified.
+ */
+static int bif_tail(W_runtime *rt, int argc, W_value *argv) {
+    HeapArray *arrayIn, *arrayOut;
+    w_uint n;
+    if(argc < 1)
+        return w_error("%u: TAIL() expects an array", w_current_line(rt));
+    if(!w_is_array(&argv[0]))
+        return w_error("%u: TAIL() expects an array", w_current_line(rt));
+
+    arrayIn = REAL_ADDR(rt->ram, argv[0].v.ap);
+    n = arrayIn->dim;
+    if(n < 1) {
+        rt->variables[0].v.ap = dim(rt, 0);
+        if(!rt->variables[0].v.ap)
+            return 0;
+        rt->variables[0].type = WV_ARR;
+        return 1;
+    }
+    rt->variables[0].v.ap = dim(rt, n - 1);
+    if(!rt->variables[0].v.ap)
+        return 0;
+    rt->variables[0].type = WV_ARR;
+
+    arrayIn = REAL_ADDR(rt->ram, argv[0].v.ap);
+    arrayOut = REAL_ADDR(rt->ram, rt->variables[0].v.ap);
+
+    if((w_uint)n > arrayIn->dim) n = arrayIn->dim;
+    w_memcpy(arrayOut->elements, arrayIn->elements + 1, (n - 1) * sizeof arrayIn->elements[0]);
+    return 1;
 }
 
 /**
@@ -4952,7 +5157,7 @@ static int bif_find(W_runtime *rt, int argc, W_value *argv) {
             W_value *val = dict_get(rt, &argv[0], key);
             if(!w_value_cmp(rt, &argv[1], val))
                 return w_return_val(rt, key);
-            key = dict_next(rt, dict, w_as_string(rt, key));
+            key = dict_next(rt, dict, key);
         }
         /* There's a caveat that if I return 0 if not found, it means you'd have to jump through
         hoops to use 0 as a key and be able to use FIND() properly */
@@ -5035,7 +5240,42 @@ static int bif_shuffle(W_runtime *rt, int argc, W_value *argv) {
 }
 
 /**
+ * `KEYS(D)`
+ * :    Returns an array containing all the keys in the dict `D`.
+ */
+static int bif_keys(W_runtime *rt, int argc, W_value *argv) {
+    w_int i = 0;
+    if(argc < 1)
+        return w_error("%u: COPY() expects an argument", w_current_line(rt));
+    if(w_is_array(&argv[0])) {
+        HeapArray *array = REAL_ADDR(rt->ram, argv[0].v.ap), *dest;
+        W_value *ret = w_dim(rt, array->dim);
+        dest = REAL_ADDR(rt->ram, ret->v.ap);
+        while(i < array->dim) {
+            dest->elements[i].type = WV_NUM;
+            dest->elements[i].v.n = i + 1;
+            i++;
+        }
+        return w_return_val(rt, ret);
+    } else if(w_is_dict(&argv[0])) {
+        HeapDict *dic = REAL_ADDR(rt->ram, argv[0].v.ap);
+        W_value *ret = w_dim(rt, dic->fill), *key;
+        HeapArray *dest = REAL_ADDR(rt->ram, ret->v.ap);
+        key = dict_next(rt, dic, NULL);
+        while(key) {
+            dest->elements[i++] = *key;
+            key = dict_next(rt, dic, key);
+        }
+
+        return w_return_val(rt, ret);
+    } else {
+        return w_return_val(rt, w_dim(rt, 0));
+    }
+}
+
+/**
  * ## Advanced Functions
+ *
  * These functions have access to internal mechanisms of the interpreter
  * and enables some advanced functionality.
  *
@@ -5100,7 +5340,7 @@ static int bif_vget(W_runtime *rt, int argc, W_value *argv) {
  * > use with functions like `CALL()`, `VSET()` and `VGET()`: The expression `@variable`
  * > is equivalent to `"variable"`, so one can use, for example, `VGET(@variable)`
  * > rather than `VGET("variable")`.
- * > 
+ * >
  * > (It only works with variables in the global scope)
  */
 
@@ -5129,11 +5369,18 @@ void w_init_stdlib() {
     w_add_function("MID", bif_mid);
     w_add_function("TRIM", bif_trim);
     w_add_function("INSTR", bif_instr);
+    w_add_function("SPLIT", bif_split);
+    w_add_function("JOIN", bif_join);
     w_add_function("COPY", bif_copy);
     w_add_function("FIND", bif_find);
+    w_add_function("APPEND", bif_append);
+    w_add_function("PUSH", bif_push);
+    w_add_function("HEAD", bif_head);
+    w_add_function("TAIL", bif_tail);
     w_add_function("SORT", bif_sort);
     w_add_function("REVERSE", bif_reverse);
     w_add_function("SHUFFLE", bif_shuffle);
+    w_add_function("KEYS", bif_keys);
     w_add_function("MATCH", bif_match);
     w_add_function("IIF", bif_iif);
     w_add_function("YIELD", bif_yield);

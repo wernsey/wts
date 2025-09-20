@@ -2,7 +2,11 @@
 #define WTS_H
 
 /**
- *  <h1>WTS - What the script!?</h1>
+ *  WTS - What the script!?
+ *  =======================
+ *
+ *  ![toc]
+ *
  */
 
 #ifdef __cplusplus
@@ -208,7 +212,7 @@ extern int (*W_rand_fun)();
  * * `extern W_output_fun w_print_fun`
  * * `extern W_output_fun w_error_fun`
  * * `int w_printf(const char *fmt, ...)`
- * 
+ *
  * `w_print_fun` is a pointer to a function that will be used for
  * printing text. `w_error_fun` is a pointer to a function that
  * will be used for error reporting.
@@ -336,25 +340,25 @@ const unsigned char *w_get_ram(W_runtime *rt, w_ptr *size);
 void w_set_ram(W_runtime *rt, const unsigned char *ram, w_ptr size);
 
 /**
- * ### Calling procs in a script
+ * ### Calling functions in a script
  *
  * * `typedef struct W_caller W_caller`
- * * `int w_start_call(W_runtime *rt, const char *proc, W_caller *caller)`
+ * * `int w_start_call(W_runtime *rt, const char *func, W_caller *caller)`
  * * `W_value *w_push(W_runtime *rt)`
  * * `void w_call_restore(W_runtime *rt, W_caller *caller)`
  * * `int w_do_call(W_runtime *rt, W_caller *caller)`
- * * `int w_call(W_runtime *rt, const char *proc, const char *argspec, ...)`
- * * `int w_calla(W_runtime *rt, const char *proc, int argc, W_value *argv)`
+ * * `int w_call(W_runtime *rt, const char *func, const char *argspec, ...)`
+ * * `int w_calla(W_runtime *rt, const char *func, int argc, W_value *argv)`
  *
  * `w_start_call()` gets the interpreter ready to execute a call. It searches
- * the bytecode loaded into `rt` for a procedure named `proc` and saves the
+ * the bytecode loaded into `rt` for a function named `func` and saves the
  * registers into the structure pointed to by `caller`.
  *
- * The next step is to push all the parameters for the proc onto the stack.
+ * The next step is to push all the parameters for the func onto the stack.
  * `w_push()` will push a parameter with value 0 onto the stack. You can change
  * this value to the actual value of the argument.
  *
- * When the parameters have been pushed, use `w_do_call()` to execute the proc.
+ * When the parameters have been pushed, use `w_do_call()` to execute the func.
  *
  * `w_call_restore()` restores the registers. It is called by `w_do_call()`
  * automatically, so doesn't need to be called under normal circumstances. It is
@@ -362,7 +366,7 @@ void w_set_ram(W_runtime *rt, const unsigned char *ram, w_ptr size);
  * arguments onto the stack.
  *
  * `w_call()` and `w_calla()` are convenience functions that wrap around these
- * functions to simplify calling procedures.
+ * functions to simplify calling functions.
  *
  */
 
@@ -371,9 +375,12 @@ typedef struct W_caller {
     w_ptr savsp, savbp, savfp, savpc;
 } W_caller;
 
-int w_start_call(W_runtime *rt, const char *proc, W_caller *caller);
+int w_start_call(W_runtime *rt, const char *func, W_caller *caller);
 
 W_value *w_push(W_runtime *rt);
+
+/* TODO: Document these... */
+W_value *w_push_value(W_runtime *rt, W_value *val);
 
 W_value *w_push_string(W_runtime *rt, const char *str);
 
@@ -387,9 +394,9 @@ void w_call_restore(W_runtime *rt, W_caller *caller);
 
 int w_do_call(W_runtime *rt, W_caller *caller);
 
-int w_call(W_runtime *rt, const char *proc, const char *argspec, ...);
+int w_call(W_runtime *rt, const char *func, const char *argspec, ...);
 
-int w_calla(W_runtime *rt, const char *proc, int argc, W_value *argv);
+int w_calla(W_runtime *rt, const char *func, int argc, W_value *argv);
 
 /**
  * ### Manipulating variables in the interpreter
@@ -500,11 +507,11 @@ void w_init_stdlib(void);
  * `w_as_string` will return the string value of a variable if it is a string type. If
  * the value is not a string, it will return "".
  *
- * Caveat: It returns a pointer to memory inside the interpreter's RAM. If you don't
- * use this pointer immediately it is better to make a copy of the returned string,
- * because the garbage collector might scramble this string (functions like
- * `w_return_string` or `w_return_alloc` might trigger the garbage collector). When
- * in doubt, use `w_as_string_cvrt` instead because it does not have this caveat.
+ * > [!WARNING]
+ * > These functions return a pointer to memory inside the interpreter's RAM. If the
+ * > pointer isn't used immediately it is better to make a copy of the string, because
+ * > the garbage collector might scramble it if it moves object around in memory (functions
+ * > like `w_return_string` or `w_return_alloc` might trigger the garbage collector).
  *
  * `w_as_number` retrieves a value as a `w_int` number.
  */
@@ -538,13 +545,28 @@ int w_is_dict(W_value *val);
 
 int w_is_true(W_runtime *rt, const W_value *val);
 
+/**
+ * #### Array API
+ *
+ * * `W_value *w_dim(W_runtime *rt, unsigned int len)`
+ * * `w_uint w_array_len(W_runtime *rt, W_value *arrayv)`
+ * * `W_value *w_array_get(W_runtime *rt, W_value *arrayv, w_uint elem)`
+ * * `int w_array_set(W_runtime *rt, w_uint elem)`
+ */
 W_value *w_dim(W_runtime *rt, unsigned int len);
-int w_array_len(W_runtime *rt, W_value *arrayv);
+w_uint w_array_len(W_runtime *rt, W_value *arrayv);
 W_value *w_array_get(W_runtime *rt, W_value *arrayv, w_uint elem);
 int w_array_set(W_runtime *rt, w_uint elem);
 
-W_value *w_dict(W_runtime *rt, unsigned int icapacity);
 
+/**
+ * #### Dicts API
+ *
+ * * `W_value *w_dict(W_runtime *rt, unsigned int icapacity)`
+ * * `W_value *w_dict_get(W_runtime *rt, const char *key)`
+ * * `int w_dict_set(W_runtime *rt, const char *key)`
+ */
+W_value *w_dict(W_runtime *rt, unsigned int icapacity);
 W_value *w_dict_get(W_runtime *rt, const char *key);
 int w_dict_set(W_runtime *rt, const char *key);
 

@@ -1,0 +1,32 @@
+A = [1, 2, 3];
+
+B = PUSH(A, 0);
+C = APPEND(B, 4);
+
+D = C;
+WHILE D DO
+BEGIN
+    PRINT HEAD(D);
+    D = TAIL(D)
+END;
+
+RECURSE(C);
+
+PRINT "done";
+
+def RECURSE(A)
+BEGIN
+    IF NOT A THEN RETURN;
+    PRINT HEAD(A);
+    RECURSE(TAIL(A))
+END;
+
+# Test the truthiness of empty arrays and dicts
+IF [1] THEN print "Yay (1)";
+IF NOT [1] THEN print "Nay (1)";
+IF [] THEN print "Nay (2)";
+IF NOT [] THEN print "Yay (2)";
+IF {"A":1} THEN print "Yay (3)";
+IF NOT {"A":1} THEN print "Nay (3)";
+IF {} THEN print "Nay (4)";
+IF NOT {} THEN print "Yay (4)";

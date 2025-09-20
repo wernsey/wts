@@ -47,12 +47,16 @@ io.o: src/io.c include/wts.h include/seqio.h
 
 deps: ## Generates a list of dependencies for the Makefile
 	$(CC) -MM -I include $(SOURCES)
-	
-docs: wts.html ## Generates documentation
 
-wts.html : extra/d.awk include/wts.h src/wts.c src/main.c src/io.c 
+docs: wts.html README.html ## Generates documentation
+
+wts.html : extra/d.awk include/wts.h src/wts.c src/main.c src/io.c
 	echo $@
-	$(AWK) -f extra/d.awk $(filter-out extra/d.awk, $^) > $@
+	$(AWK) -vTitle="WTS Manual" -f extra/d.awk $(filter-out extra/d.awk, $^) > $@
+
+README.html: README.md extra/d.awk
+	echo $@
+	$(AWK) -f extra/d.awk -vClean=1 $< > $@
 
 # Eh, you don't actually need the filter-out above ^^^
 

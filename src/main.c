@@ -66,7 +66,7 @@ static void usage(const char *name, FILE *f, int more) {
         fprintf(f, " -D         : omit Debug info from bytecode\n");
         fprintf(f, " -i         : show Information about the bytecode\n");
         fprintf(f, " -E         : don't Execute the bytecode\n");
-        fprintf(f, " -C proc    : Call procedure `proc` after the script executed\n");
+        fprintf(f, " -C func    : Call function `func` after the script executed\n");
         fprintf(f, " -s var=val : Sets variable `var` to value `val` before executing\n");
         fprintf(f, " -r var     : Retrieves variable `var` after executing\n");
         fprintf(f, " -u         : dUmp variables' contents after executing\n");

@@ -23,14 +23,14 @@ A3 = "789";
 A4 = "ABC";
 A5 = "DEF";
 
-proc something(a)
+def something(a)
 begin
 	# `a` is local, so you shouldn't see it in the dump. So is `b`
 	local b = 2;
 	return (a + 1) * b
 end;
 
-proc foo(A)
+def foo(A)
 begin
 	local xx = "FOO";
 	A["a"] = xx;

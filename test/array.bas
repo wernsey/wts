@@ -2,6 +2,7 @@ A = dim(10);
 
 x = "a" & " string";
 
+# Arrays are indexed from 1
 A[1] = "Hel" & "lo";
 A[5] = 20;
 A[4] = x;

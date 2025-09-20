@@ -5,9 +5,11 @@ wts
 *.out
 
 wts.html
+README.html
 
 splits
 
+*~
 *.old
 *.bak
 *.tmp
